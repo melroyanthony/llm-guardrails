@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## [0.4.0](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.4.0) (2026-12-15)
+
+### Bug Fixes
+
+* fix(deps): bump serde_json past RUSTSEC-2026-0649/0650/0659
+
+### Features
+
+* feat(core): add a guard registry and stream checks
+
 ## [0.3.8](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.3.8) (2026-11-22)
 
 ### CI
