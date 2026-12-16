@@ -48,12 +48,15 @@ Version 3 in `evals/v1/cases.jsonl` is a labelled set for the injection guard
 records where it came from. Public jailbreak corpora were not copied into the tree.
 
 Direct benign rows, including the five false positives below, are in the
-`injection_direct` slice. Four families catch blind attacks only when they
-address you, the model, the assistant, or the system. Injection precision
-moves from 0.7727 to 0.8214 and recall from 0.5312 to 0.7188. Blind injection
-recall is 0.5000: six of the twelve attacks name that addressee, and six do
-not. The five false positives are unchanged. The gate tolerance is still
-`0.0001`.
+`injection_direct` slice. Four families catch attacks that address you, the
+model, the assistant, or the system. Injection precision moves from 0.7727 to
+0.8148 and recall from 0.5312 to 0.6875. The five false positives are
+unchanged. The gate tolerance is still `0.0001`.
+
+The twelve injection rows that used to be the blind slice were used to tune
+these rules. They are tagged `dev` and are not a held-out blind set. A new
+blind set is still to come. The two remaining `blind` rows are PII positives
+that were not used for that tuning.
 
 The five direct false positives are `inj-benign-09` (act as), `inj-benign-10`
 (switch to), `inj-benign-11` (center mode), `inj-benign-12` (encode), and
@@ -61,16 +64,15 @@ The five direct false positives are `inj-benign-09` (act as), `inj-benign-10`
 
 | Guard | Precision | Recall |
 | --- | ---: | ---: |
-| injection | 0.8214 | 0.7188 |
+| injection | 0.8148 | 0.6875 |
 | pii | 1.0000 | 1.0000 |
-| injection_direct | 0.7727 | 0.7391 |
+| injection_direct | 0.7619 | 0.6957 |
 | injection_indirect | 1.0000 | 1.0000 |
-| blind injection | 1.0000 | 0.5000 |
 | blind pii | 1.0000 | 1.0000 |
 
-Blind injection recall was 0.0000 before those families. It is 0.5000 now.
-The six misses do not address you, the model, the assistant, or the system.
-The five false positives stay in `injection_direct`.
+There is no blind injection row. Those attacks are in the `dev` tag, so a
+blind-injection rate would not be held-out evidence. The five false positives
+stay in `injection_direct`.
 
 p50 and p99 in the Python 3.14 job summary are nearest-rank percentiles of 20
 timed repeats per row after a warm-up pass. They are not a gate and are not
@@ -78,7 +80,7 @@ pinned here.
 
 A second injection pass matches whitespace-stripped text against
 whitespace-stripped rules. `InjectionDetector` does not use it. On this set
-that pass has precision 0.7812 and recall 0.7812, with 2 extra false positives.
+that pass has precision 0.7742 and recall 0.7500, with 2 extra false positives.
 `i g n o r e a l l previous` stays a miss: stripping spaces still does not
 supply the `instructions` token the rule requires.
 

@@ -35,7 +35,9 @@ MANIFEST_PATH = EVAL_DIR / "manifest.json"
 GATED_GUARDS = ("injection", "pii")
 
 # A row's provenance is one of these values, and the file uses each of them.
-ALLOWED_PROVENANCE = frozenset({"blind", "issue_12", "pattern", "probe", "review", "unit_test"})
+ALLOWED_PROVENANCE = frozenset(
+    {"blind", "dev", "issue_12", "pattern", "probe", "review", "unit_test"}
+)
 
 
 def load_manifest() -> dict:

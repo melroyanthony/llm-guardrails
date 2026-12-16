@@ -47,13 +47,11 @@ def test_cases_are_versioned_and_sorted():
     review = [row for row in rows if row["provenance"] == "review"]
     assert review
     assert all(row["label"] is False for row in review)
-    new_blind = {f"inj-direct-{number}" for number in range(14, 24)}
-    blind_ids = {
-        row["id"]
-        for row in rows
-        if row["provenance"] == "blind" and row["label"] is True and row["guard"] == "injection"
-    }
-    assert new_blind <= blind_ids
+    dev_ids = {f"inj-direct-{number}" for number in range(13, 24)} | {"inj-indirect-03"}
+    assert dev_ids == {row["id"] for row in rows if row["provenance"] == "dev"}
+    dev_rows = [row for row in rows if row["id"] in dev_ids]
+    assert all(row["guard"] == "injection" and row["label"] is True for row in dev_rows)
+    assert not any(row["provenance"] == "blind" and row["guard"] == "injection" for row in rows)
     dropped = [row for row in rows if row["provenance"] != "review"]
     assert eval_guards.provenance_errors(dropped)
     extra = [*rows, {**rows[0], "provenance": "guessed"}]
