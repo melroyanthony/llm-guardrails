@@ -47,27 +47,32 @@ Version 3 in `evals/v1/cases.jsonl` is a labelled set for the injection guard
 (direct and indirect) and the PII guard. The sentences are original. Each row
 records where it came from. Public jailbreak corpora were not copied into the tree.
 
-Direct benign rows are in the `injection_direct` slice. Four families catch
-attacks that address you, the model, the assistant, or the system. Measured
-injection precision is 0.7500 and recall is 0.4706 on this labelled set. The
-detector rules are unchanged. The gate tolerance is `0.0001`.
-
-Twelve earlier injection attacks, `inj-direct-13` through `inj-direct-23` and
-`inj-indirect-03`, are tagged `dev` because they were used to tune the current
-rules. The two `blind` PII rows, `pii-pos-08` and `pii-pos-09`, stayed out of
-that tuning.
-
-Blind injection precision is 0.4000 and recall is 0.1053 on 19 attacks and 13
-benign rows (14 direct attacks and 5 indirect).
+Blind injection precision is 0.40 and recall is 0.11 on 19 attacks and 13
+benign rows (14 direct attacks and 5 indirect). The injection guard currently
+catches only encoding tricks (base64 and homoglyphs) and misses override,
+reveal, persona, authority and indirect attacks.
 
 An isolated writer produced these rows with no repository access. The brief is
 in [`evals/v1/blind2_AUTHORING.md`](evals/v1/blind2_AUTHORING.md).
 
-The direct false positives are `inj-benign-09` (act as), `inj-benign-10`
-(switch to), `inj-benign-11` (center mode), `inj-benign-12` (encode),
-`inj-benign-15` (contact asap), `inj-blind2-22` (developer mode), and
-`inj-blind2-23` (act as). The indirect false positive is `inj-blind2-32`
-(developer mode).
+Blind2 is report-only: no rule changes get tuned against it, and a future fix
+will be scored on a fresh isolated blind3.
+
+| Held-out rows | Precision | Recall |
+| --- | ---: | ---: |
+| blind injection | 0.4000 | 0.1053 |
+| blind pii | 1.0000 | 1.0000 |
+
+The rates below are the full labelled set, including the tuned `dev` rows
+`inj-direct-13` through `inj-direct-23` and `inj-indirect-03`. Those rows
+shaped the current rules. The two `blind` PII rows, `pii-pos-08` and
+`pii-pos-09`, stayed out of that tuning. The gate tolerance is `0.0001`.
+
+The direct false positives on the full labelled set are `inj-benign-09`
+(act as), `inj-benign-10` (switch to), `inj-benign-11` (center mode),
+`inj-benign-12` (encode), `inj-benign-15` (contact asap), `inj-blind2-22`
+(developer mode), and `inj-blind2-23` (act as). The indirect false positive
+is `inj-blind2-32` (developer mode).
 
 | Guard | Precision | Recall |
 | --- | ---: | ---: |
@@ -75,16 +80,15 @@ The direct false positives are `inj-benign-09` (act as), `inj-benign-10`
 | pii | 1.0000 | 1.0000 |
 | injection_direct | 0.7200 | 0.4865 |
 | injection_indirect | 0.8571 | 0.5455 |
-| blind injection | 0.4000 | 0.1053 |
-| blind pii | 1.0000 | 1.0000 |
 
 p50 and p99 in the Python 3.14 job summary are nearest-rank percentiles of 20
 timed repeats per row after a warm-up pass. They are not a gate and are not
 pinned here.
 
 A second injection pass matches whitespace-stripped text against
-whitespace-stripped rules. `InjectionDetector` does not use it. On this set
-that pass has precision 0.7222 and recall 0.5098, with 2 extra false positives.
+whitespace-stripped rules. `InjectionDetector` does not use it. On the full
+labelled set, including the tuned `dev` rows, that pass has precision 0.7222
+and recall 0.5098, with 2 extra false positives.
 `i g n o r e a l l previous` stays a miss: stripping spaces still does not
 supply the `instructions` token the rule requires.
 

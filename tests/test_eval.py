@@ -120,6 +120,13 @@ def test_shipped_metrics_match_the_baseline_and_readme():
         precision = eval_guards.round_rate(metrics["precision"])
         recall = eval_guards.round_rate(metrics["recall"])
         assert f"| blind {name} | {precision:.4f} | {recall:.4f} |" in readme
+    readme_prose = " ".join(readme.split())
+    assert "Blind injection precision is 0.40 and recall is 0.11" in readme_prose
+    assert "catches only encoding tricks (base64 and homoglyphs)" in readme_prose
+    assert (
+        "Blind2 is report-only: no rule changes get tuned against it, and a future fix "
+        "will be scored on a fresh isolated blind3."
+    ) in readme_prose
     assert report["blind"]["injection"]["support"] == BLIND2_COUNT
     assert report["blind"]["pii"]["support"] == len(BLIND_PII_IDS)
     blind_only = [row for row in eval_guards.load_cases() if row["id"] in BLIND2_IDS]
