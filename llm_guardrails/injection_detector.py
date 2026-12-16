@@ -10,8 +10,10 @@ from pydantic import BaseModel
 
 from llm_guardrails._core import (
     injection_analyse,
+    injection_analyse_batch,
     injection_list_rules,
     injection_score,
+    injection_score_batch,
 )
 
 
@@ -51,6 +53,10 @@ class InjectionDetector:
         """Return an injection-likelihood score in ``[0.0, 1.0]``."""
         return injection_score(text)
 
+    def score_batch(self, texts: list[str]) -> list[float]:
+        """Score each text, in order, in one core call."""
+        return injection_score_batch(texts)
+
     def detect(self, text: str, threshold: float | None = None) -> bool:
         """Return ``True`` if the text is classified as a prompt injection."""
         effective = threshold if threshold is not None else self.threshold
@@ -65,6 +71,16 @@ class InjectionDetector:
             is_injection=is_injection,
             matched_rules=matched_rules,
         )
+
+    def analyse_batch(
+        self, texts: list[str], threshold: float | None = None
+    ) -> list[InjectionResult]:
+        """Analyse each text, in order, in one core call."""
+        effective = threshold if threshold is not None else self.threshold
+        return [
+            InjectionResult(score=score, is_injection=is_injection, matched_rules=matched_rules)
+            for score, is_injection, matched_rules in injection_analyse_batch(texts, effective)
+        ]
 
     def list_rules(self) -> list[dict[str, str | float]]:
         """Return a human-readable list of all active detection rules."""

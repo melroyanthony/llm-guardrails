@@ -9,6 +9,7 @@ from __future__ import annotations
 from pydantic import BaseModel
 
 from llm_guardrails._core import bias_score as _bias_score
+from llm_guardrails._core import bias_score_batch as _bias_score_batch
 
 
 class BiasReport(BaseModel):
@@ -37,3 +38,7 @@ class BiasScorer:
         """Analyse *text* and return a :class:`BiasReport`."""
         score_val, flags = _bias_score(text)
         return BiasReport(score=score_val, flags=flags)
+
+    def score_batch(self, texts: list[str]) -> list[BiasReport]:
+        """Score each text, in order, in one core call."""
+        return [BiasReport(score=score, flags=flags) for score, flags in _bias_score_batch(texts)]

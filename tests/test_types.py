@@ -10,12 +10,20 @@ import llm_guardrails._core as core
 PACKAGE = Path(llm_guardrails.__file__).resolve().parent
 NATIVE_FUNCTIONS = (
     "pii_redact",
+    "pii_redact_batch",
     "pii_restore",
+    "pii_restore_batch",
     "injection_score",
+    "injection_score_batch",
+    "injection_candidate_score",
+    "injection_candidate_score_batch",
     "injection_analyse",
+    "injection_analyse_batch",
     "injection_list_rules",
     "bias_score",
+    "bias_score_batch",
     "output_validate",
+    "output_validate_batch",
 )
 
 

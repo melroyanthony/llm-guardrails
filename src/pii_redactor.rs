@@ -269,27 +269,86 @@ pub fn redact_text(
 #[pyfunction]
 #[pyo3(signature = (text, allow_entities=None, deny_entities=None))]
 pub fn pii_redact(
+    py: Python<'_>,
     text: &str,
     allow_entities: Option<Vec<String>>,
     deny_entities: Option<Vec<String>>,
 ) -> PyResult<(String, HashMap<String, String>)> {
     validate_entity_lists(allow_entities.as_deref(), deny_entities.as_deref())
         .map_err(pyo3::exceptions::PyValueError::new_err)?;
-    Ok(redact_text(
-        text,
-        allow_entities.as_deref(),
-        deny_entities.as_deref(),
-    ))
+    let text = text.to_owned();
+    Ok(py.detach(move || redact_text(&text, allow_entities.as_deref(), deny_entities.as_deref())))
+}
+
+#[cfg(feature = "python")]
+#[pyfunction]
+#[pyo3(signature = (texts, allow_entities=None, deny_entities=None))]
+pub fn pii_redact_batch(
+    py: Python<'_>,
+    texts: &Bound<'_, PyAny>,
+    allow_entities: Option<Vec<String>>,
+    deny_entities: Option<Vec<String>>,
+) -> PyResult<Vec<(String, HashMap<String, String>)>> {
+    validate_entity_lists(allow_entities.as_deref(), deny_entities.as_deref())
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
+    let texts = crate::pybatch::extract_text_batch(texts)?;
+    Ok(py.detach(move || {
+        redact_text_batch(&texts, allow_entities.as_deref(), deny_entities.as_deref())
+    }))
 }
 
 /// Restore original PII values from a mapping produced by `pii_redact`.
-#[cfg_attr(feature = "python", pyfunction)]
-pub fn pii_restore(text: &str, mapping: HashMap<String, String>) -> String {
+pub fn pii_restore(text: &str, mapping: &HashMap<String, String>) -> String {
     let mut result = text.to_string();
-    for (placeholder, original) in &mapping {
+    for (placeholder, original) in mapping {
         result = result.replace(placeholder.as_str(), original.as_str());
     }
     result
+}
+
+pub fn redact_text_batch(
+    texts: &[String],
+    allow_entities: Option<&[String]>,
+    deny_entities: Option<&[String]>,
+) -> Vec<(String, HashMap<String, String>)> {
+    texts
+        .iter()
+        .map(|text| redact_text(text, allow_entities, deny_entities))
+        .collect()
+}
+
+pub fn pii_restore_batch(texts: &[String], mappings: &[HashMap<String, String>]) -> Vec<String> {
+    texts
+        .iter()
+        .zip(mappings.iter())
+        .map(|(text, mapping)| pii_restore(text, mapping))
+        .collect()
+}
+
+#[cfg(feature = "python")]
+#[pyfunction]
+#[pyo3(name = "pii_restore")]
+pub fn pii_restore_py(py: Python<'_>, text: &str, mapping: HashMap<String, String>) -> String {
+    let text = text.to_owned();
+    py.detach(move || pii_restore(&text, &mapping))
+}
+
+#[cfg(feature = "python")]
+#[pyfunction]
+#[pyo3(name = "pii_restore_batch")]
+pub fn pii_restore_batch_py(
+    py: Python<'_>,
+    texts: &Bound<'_, PyAny>,
+    mappings: &Bound<'_, PyAny>,
+) -> PyResult<Vec<String>> {
+    let texts = crate::pybatch::extract_text_batch(texts)?;
+    let mappings = crate::pybatch::extract_mapping_batch(mappings)?;
+    if texts.len() != mappings.len() {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "texts and mappings must have the same length",
+        ));
+    }
+    Ok(py.detach(move || pii_restore_batch(&texts, &mappings)))
 }
 
 #[cfg(test)]
@@ -319,7 +378,7 @@ mod tests {
     fn test_round_trip() {
         let original = "Email alice@example.com, call 555-123-4567, SSN 123-45-6789.";
         let (redacted, mapping) = redact(original);
-        let restored = pii_restore(&redacted, mapping);
+        let restored = pii_restore(&redacted, &mapping);
         assert_eq!(restored, original);
     }
 
@@ -460,5 +519,36 @@ mod tests {
     fn test_empty_allow_entities_is_rejected() {
         let error = allow_list_error(Some(&[])).expect("empty allow list");
         assert!(error.contains("allow_entities"));
+    }
+
+    #[test]
+    fn test_batches_match_single_calls() {
+        let texts = vec![
+            "Email alice@example.com today.".to_string(),
+            "No secrets here.".to_string(),
+            String::new(),
+        ];
+        assert!(redact_text_batch(&[], None, None).is_empty());
+        let redacted = redact_text_batch(&texts, None, None);
+        assert_eq!(
+            redacted,
+            texts
+                .iter()
+                .map(|text| redact_text(text, None, None))
+                .collect::<Vec<_>>()
+        );
+        let restored_texts: Vec<String> = redacted.iter().map(|(text, _)| text.clone()).collect();
+        let mappings: Vec<_> = redacted
+            .iter()
+            .map(|(_, mapping)| mapping.clone())
+            .collect();
+        assert_eq!(
+            pii_restore_batch(&restored_texts, &mappings),
+            restored_texts
+                .iter()
+                .zip(mappings.iter())
+                .map(|(text, mapping)| pii_restore(text, mapping))
+                .collect::<Vec<_>>()
+        );
     }
 }

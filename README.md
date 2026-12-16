@@ -261,7 +261,14 @@ sequenceDiagram
 
 ## 🔒 Security
 
-What the library actually does:
+What the library actually does. Each `_core` call copies its inputs and detaches
+from the interpreter with `Python::detach` before the pure functions run. The
+same calls have batch variants (`pii_redact_batch`, `pii_restore_batch`,
+`injection_score_batch`, `injection_candidate_score_batch`,
+`injection_analyse_batch`, `bias_score_batch`, `output_validate_batch`).
+`PIIRedactor`, `InjectionDetector`, `BiasScorer`, and `OutputValidator` expose
+those as `redact_batch`, `restore_batch`, `score_batch`, `analyse_batch`, and
+`validate_batch`.
 
 - **PII.** `src/pii_redactor.rs` replaces matches with `<<LABEL_N>>` and returns the map.
   Labels are `SSN`, `CREDIT_CARD`, `EMAIL`, `PHONE`, `IP_ADDRESS`, `DATE_OF_BIRTH`, and
