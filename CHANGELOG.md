@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Bug Fixes
+
+* fix(api): do not close a finished stream source on the sync, plain, or async path (#80)
+* fix(api): fetch plain stream iterators off the event loop
+
 ### Features
 
 * feat(api): add async guard calls and stream output checks off the event loop

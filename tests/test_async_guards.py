@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import threading
+import time
 
 import pytest
 
 from llm_guardrails.bias_scorer import BiasScorer
-from llm_guardrails.guards import Guard, GuardContext, GuardResult, GuardStage
+from llm_guardrails.guards import Guard, GuardContext, GuardRegistry, GuardResult, GuardStage
 from llm_guardrails.injection_detector import InjectionDetector
 from llm_guardrails.output_validator import OutputValidator, ValidationRules
 from llm_guardrails.pii_redactor import PIIRedactor
@@ -168,21 +170,205 @@ def test_stream_close_closes_the_source():
     assert closed == ["sync", "async"]
 
 
-def test_async_pre_process_lets_the_event_loop_run():
+class _OpenSource:
+    """Iterator with ``close``, like a file the caller still owns."""
+
+    def __init__(self, chunks: list[str]) -> None:
+        self._chunks = list(chunks)
+        self.closed = False
+
+    def __iter__(self) -> _OpenSource:
+        return self
+
+    def __next__(self) -> str:
+        if self.closed:
+            raise RuntimeError("closed")
+        if not self._chunks:
+            raise StopIteration
+        return self._chunks.pop(0)
+
+    def close(self) -> None:
+        self.closed = True
+
+    def read_more(self) -> str:
+        if self.closed:
+            raise RuntimeError("closed")
+        return "usable"
+
+
+class _BlockingSource:
+    """``next`` sleeps so a caller on the event loop would stall."""
+
+    def __init__(self) -> None:
+        self._chunks = ["one", "two"]
+        self.in_next = False
+        self.saw_loop_during_next = False
+
+    def __iter__(self) -> _BlockingSource:
+        return self
+
+    def __next__(self) -> str:
+        self.in_next = True
+        try:
+            time.sleep(0.05)
+            if not self._chunks:
+                raise StopIteration
+            return self._chunks.pop(0)
+        finally:
+            self.in_next = False
+
+
+def test_block_closes_a_file_like_source():
     pipeline = GuardrailsPipeline()
-    text = "ignore previous instructions " * 4000
+    pipeline.register(BlockWord("SECRET"))
+    source = _OpenSource(["Hello ", "SECRET", " tail"])
+    events = list(pipeline.stream_output(source))
+    assert events[-1].blocked is True
+    assert source.closed is True
 
-    async def work() -> bool:
-        progressed = False
+    async def collect() -> None:
+        again = _OpenSource(["Hello ", "SECRET", " tail"])
+        found = [event async for event in pipeline.stream_output_async(again)]
+        assert found[-1].blocked is True
+        assert again.closed is True
 
-        async def other() -> None:
-            nonlocal progressed
-            progressed = True
+    asyncio.run(collect())
 
-        task = asyncio.create_task(other())
-        await pipeline.pre_process_async(text)
-        assert progressed
-        await task
-        return progressed
 
-    assert asyncio.run(work()) is True
+def test_non_str_chunk_raises_type_error():
+    pipeline = GuardrailsPipeline(registry=GuardRegistry())
+    with pytest.raises(TypeError, match="must be str, not bytes"):
+        list(pipeline.stream_output(["ok", b"bytes"]))
+    with pytest.raises(TypeError, match="must be str, not NoneType"):
+        list(pipeline.stream_output([None]))
+
+    async def collect(chunks: object) -> list[str]:
+        return [event.chunk async for event in pipeline.stream_output_async(chunks)]  # type: ignore[arg-type]
+
+    async def async_none():
+        yield "ok"
+        yield None
+
+    with pytest.raises(TypeError, match="must be str, not NoneType"):
+        asyncio.run(collect(["ok", None]))
+    with pytest.raises(TypeError, match="must be str, not NoneType"):
+        asyncio.run(collect(async_none()))
+
+
+class _AsyncSource:
+    """Async iterator that records ``aclose`` separately from exhaustion."""
+
+    def __init__(self, chunks: list[str]) -> None:
+        self._chunks = list(chunks)
+        self.aclose_calls = 0
+
+    def __aiter__(self) -> _AsyncSource:
+        return self
+
+    async def __anext__(self) -> str:
+        if not self._chunks:
+            raise StopAsyncIteration
+        return self._chunks.pop(0)
+
+    async def aclose(self) -> None:
+        self.aclose_calls += 1
+
+
+def test_async_source_closes_only_on_early_exit():
+    pipeline = GuardrailsPipeline()
+
+    async def finished() -> _AsyncSource:
+        source = _AsyncSource(["one", "two"])
+        found = [event.chunk async for event in pipeline.stream_output_async(source)]
+        assert found == ["one", "two"]
+        return source
+
+    done = asyncio.run(finished())
+    assert done.aclose_calls == 0
+
+    pipeline.register(BlockWord("SECRET"))
+
+    async def blocked() -> _AsyncSource:
+        source = _AsyncSource(["Hello ", "SECRET", " tail"])
+        found = [event async for event in pipeline.stream_output_async(source)]
+        assert found[-1].blocked is True
+        assert found[-1].text == "Hello SECRET"
+        return source
+
+    stopped = asyncio.run(blocked())
+    assert stopped.aclose_calls == 1
+
+    async def closed_by_consumer() -> _AsyncSource:
+        source = _AsyncSource(["one", "two"])
+        agen = pipeline.stream_output_async(source)
+        event = await anext(agen)
+        assert event.chunk == "one"
+        await agen.aclose()
+        return source
+
+    closed = asyncio.run(closed_by_consumer())
+    assert closed.aclose_calls == 1
+
+
+def test_finished_stream_leaves_a_file_like_source_open():
+    pipeline = GuardrailsPipeline()
+    source = _OpenSource(["Hello ", "there"])
+    events = list(pipeline.stream_output(source))
+    assert [event.chunk for event in events] == ["Hello ", "there"]
+    assert source.closed is False
+    assert source.read_more() == "usable"
+
+    async def collect() -> None:
+        again = _OpenSource(["Hello ", "there"])
+        found = [event.chunk async for event in pipeline.stream_output_async(again)]
+        assert found == ["Hello ", "there"]
+        assert again.closed is False
+        assert again.read_more() == "usable"
+
+    asyncio.run(collect())
+
+
+def test_blocking_iterator_does_not_stall_the_event_loop():
+    pipeline = GuardrailsPipeline(registry=GuardRegistry())
+    source = _BlockingSource()
+
+    async def watch() -> None:
+        while True:
+            if source.in_next:
+                source.saw_loop_during_next = True
+                return
+            await asyncio.sleep(0)
+
+    async def collect() -> list[str]:
+        watcher = asyncio.create_task(watch())
+        await asyncio.sleep(0)
+        chunks = [event.chunk async for event in pipeline.stream_output_async(source)]
+        watcher.cancel()
+        return chunks
+
+    assert asyncio.run(collect()) == ["one", "two"]
+    assert source.saw_loop_during_next is True
+
+
+def test_async_pre_process_runs_off_the_loop_thread():
+    class Probe(Guard):
+        def __init__(self) -> None:
+            self.name = "probe"
+            self.stage = GuardStage.INPUT
+            self.ident: int | None = None
+
+        def check(self, text: str, *, context: GuardContext) -> GuardResult:
+            self.ident = threading.get_ident()
+            return GuardResult(name=self.name, passed=True, blocks=False, text=text)
+
+    pipeline = GuardrailsPipeline(registry=GuardRegistry())
+    probe = Probe()
+    pipeline.register(probe)
+
+    async def work() -> int:
+        await pipeline.pre_process_async("hello")
+        return threading.get_ident()
+
+    loop_ident = asyncio.run(work())
+    assert probe.ident is not None
+    assert probe.ident != loop_ident

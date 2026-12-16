@@ -20,8 +20,7 @@ Typical usage::
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Iterable, Iterator
-from contextlib import aclosing
+from collections.abc import AsyncIterable, AsyncIterator, Iterable, Iterator
 from dataclasses import dataclass
 from typing import TypeGuard, cast
 
@@ -216,8 +215,11 @@ class GuardrailsPipeline:
         Builtin output validation records that result and does not stop the
         stream. The iterator yields the event for a chunk that a guard blocks
         (``blocks`` is true and ``passed`` is false), then returns before
-        reading the next chunk. ``pii_restore`` does not run. Closing this
-        generator closes a source that has ``close``.
+        reading the next chunk. ``pii_restore`` does not run. A chunk that is
+        not ``str`` raises ``TypeError``. A source is closed when a guard
+        blocks or the caller closes this generator. A stream that runs to the
+        end leaves the source open. ``stream_output_async`` uses the same
+        rule for a plain iterator and for an async iterator.
         """
         parts: list[str] = []
         iterator = iter(chunks)
@@ -226,11 +228,11 @@ class GuardrailsPipeline:
                 event, blocked = self._output_event(parts, chunk)
                 yield event
                 if blocked:
+                    _close_iterator(iterator)
                     return
-        finally:
-            close = getattr(iterator, "close", None)
-            if callable(close):
-                close()
+        except GeneratorExit:
+            _close_iterator(iterator)
+            raise
 
     async def stream_output_async(
         self, chunks: AsyncIterable[str] | Iterable[str]
@@ -242,30 +244,47 @@ class GuardrailsPipeline:
         the length so far, and a required keyword fails until it has appeared
         in that text. Builtin validation does not stop the stream. A blocking
         guard yields its event, then the iterator returns before the next
-        chunk. Closing this generator closes the source.
+        chunk. A chunk that is not ``str`` raises ``TypeError``, as in
+        ``stream_output``. Each plain iterator item is fetched off the event
+        loop. The sync stream, this plain-iterator path, and an async source
+        all close the source only when a guard blocks or the caller closes
+        this generator. A stream that runs to the end leaves the source open.
         """
         parts: list[str] = []
         if _is_async_iterable(chunks):
-            async with aclosing(_close_async_source(chunks)) as source:
-                async for chunk in source:
+            early = False
+            try:
+                async for chunk in chunks:
                     event, blocked = await asyncio.to_thread(self._output_event, parts, chunk)
                     yield event
                     if blocked:
+                        early = True
                         return
+            except GeneratorExit:
+                early = True
+                raise
+            finally:
+                if early:
+                    await _aclose_source(chunks)
             return
         iterator = iter(cast(Iterable[str], chunks))
         try:
-            for chunk in iterator:
-                event, blocked = await asyncio.to_thread(self._output_event, parts, chunk)
+            while True:
+                item: str | object = await asyncio.to_thread(_next_chunk, iterator)
+                if item is _STREAM_END:
+                    return
+                event, blocked = await asyncio.to_thread(self._output_event, parts, item)
                 yield event
                 if blocked:
+                    _close_iterator(iterator)
                     return
-        finally:
-            close = getattr(iterator, "close", None)
-            if callable(close):
-                close()
+        except GeneratorExit:
+            _close_iterator(iterator)
+            raise
 
-    def _output_event(self, parts: list[str], chunk: str) -> tuple[OutputStreamEvent, bool]:
+    def _output_event(self, parts: list[str], chunk: object) -> tuple[OutputStreamEvent, bool]:
+        if not isinstance(chunk, str):
+            raise TypeError(f"stream chunk must be str, not {type(chunk).__name__}")
         parts.append(chunk)
         text = "".join(parts)
         _current, results, blocked = self._run(
@@ -323,17 +342,26 @@ class GuardrailsPipeline:
         return current, results, blocked
 
 
+_STREAM_END = object()
+
+
+def _next_chunk(iterator: Iterator[str]) -> str | object:
+    return next(iterator, _STREAM_END)
+
+
+def _close_iterator(iterator: object) -> None:
+    close = getattr(iterator, "close", None)
+    if callable(close):
+        close()
+
+
+async def _aclose_source(source: object) -> None:
+    aclose = getattr(source, "aclose", None)
+    if callable(aclose):
+        await aclose()
+
+
 def _is_async_iterable(
     chunks: AsyncIterable[str] | Iterable[str],
 ) -> TypeGuard[AsyncIterable[str]]:
     return hasattr(chunks, "__aiter__")
-
-
-async def _close_async_source(chunks: AsyncIterable[str]) -> AsyncGenerator[str, None]:
-    try:
-        async for chunk in chunks:
-            yield chunk
-    finally:
-        aclose = getattr(chunks, "aclose", None)
-        if callable(aclose):
-            await aclose()
