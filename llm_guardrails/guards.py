@@ -12,6 +12,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from llm_guardrails._threads import run_blocking
 from llm_guardrails.bias_scorer import BiasScorer
 from llm_guardrails.injection_detector import InjectionDetector, InjectionResult
 from llm_guardrails.output_validator import OutputValidator, ValidationResult, ValidationRules
@@ -62,6 +63,10 @@ class Guard(ABC):
     @abstractmethod
     def check(self, text: str, *, context: GuardContext) -> GuardResult:
         """Score or rewrite ``text``."""
+
+    async def check_async(self, text: str, *, context: GuardContext) -> GuardResult:
+        """Async ``check``. The result matches the sync call."""
+        return await run_blocking(self.check, text, context=context)
 
 
 class GuardRegistry:

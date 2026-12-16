@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 from llm_guardrails._core import output_validate as _output_validate
 from llm_guardrails._core import output_validate_batch as _output_validate_batch
+from llm_guardrails._threads import run_blocking
 
 
 class ValidationIssue(BaseModel):
@@ -76,6 +77,12 @@ class OutputValidator:
             hallucination_score=hallucination_score,
         )
 
+    async def validate_async(
+        self, text: str, rules: ValidationRules | None = None
+    ) -> ValidationResult:
+        """Async ``validate``. The result matches the sync call."""
+        return await run_blocking(self.validate, text, rules)
+
     def validate_batch(
         self, texts: list[str], rules: ValidationRules | None = None
     ) -> list[ValidationResult]:
@@ -106,3 +113,9 @@ class OutputValidator:
                 )
             )
         return results
+
+    async def validate_batch_async(
+        self, texts: list[str], rules: ValidationRules | None = None
+    ) -> list[ValidationResult]:
+        """Async ``validate_batch``. The result matches the sync call."""
+        return await run_blocking(self.validate_batch, texts, rules)

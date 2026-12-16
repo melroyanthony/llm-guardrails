@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 from llm_guardrails._core import bias_score as _bias_score
 from llm_guardrails._core import bias_score_batch as _bias_score_batch
+from llm_guardrails._threads import run_blocking
 
 
 class BiasReport(BaseModel):
@@ -39,6 +40,14 @@ class BiasScorer:
         score_val, flags = _bias_score(text)
         return BiasReport(score=score_val, flags=flags)
 
+    async def score_async(self, text: str) -> BiasReport:
+        """Async ``score``. The result matches the sync call."""
+        return await run_blocking(self.score, text)
+
     def score_batch(self, texts: list[str]) -> list[BiasReport]:
         """Score each text, in order, in one core call."""
         return [BiasReport(score=score, flags=flags) for score, flags in _bias_score_batch(texts)]
+
+    async def score_batch_async(self, texts: list[str]) -> list[BiasReport]:
+        """Async ``score_batch``. The result matches the sync call."""
+        return await run_blocking(self.score_batch, texts)

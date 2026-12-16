@@ -32,7 +32,7 @@ SSNs whose area is `000`, `666`, or `9xx`, whose group is `00`, or whose serial 
 
 A pipeline keeps its checks in a `GuardRegistry`. The default registry has `pii`, `injection`, `output_validation`, `bias`, and `pii_restore`. Pass `registry=GuardRegistry()` to start empty, or call `pipeline.register` with a `Guard` subclass. Input guards run in registration order during `pre_process`. A guard that sets `blocks=True` and `passed=False` stops the rest of that call and sets `pre.blocked`.
 
-`stream_output` feeds chunks of a model reply to the output guards, except `pii_restore`. The event `text` is the concatenation so far. When a guard blocks, the iterator stops before it reads the next chunk. Call `post_process` when you want the placeholder map applied to the finished reply.
+`stream_output` feeds chunks of a model reply to the output guards, except `pii_restore`. The event `text` is the concatenation so far, and that is what the guards see. `max_length` uses that accumulated length. A required keyword fails until it has appeared somewhere in that text, even if a later chunk would have contained it. Builtin output validation records the result and does not stop the stream. When a guard blocks, the iterator yields that chunk's event and stops before it reads the next chunk. `stream_output_async` does the same for an async or plain iterator and runs each check off the event loop. The other public guard and pipeline methods have `_async` variants with the same results. Call `post_process` when you want the placeholder map applied to the finished reply.
 
 ```text
 Noted.
