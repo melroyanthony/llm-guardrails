@@ -4,7 +4,7 @@
 
 ### Bug Fixes
 
-* fix(api): do not close a stream source after a normal finish (#80)
+* fix(api): do not close a finished stream source on the sync, plain, or async path (#80)
 * fix(api): fetch plain stream iterators off the event loop
 
 ### Features

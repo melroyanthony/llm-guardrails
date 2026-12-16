@@ -235,6 +235,81 @@ def test_block_closes_a_file_like_source():
     asyncio.run(collect())
 
 
+def test_non_str_chunk_raises_type_error():
+    pipeline = GuardrailsPipeline(registry=GuardRegistry())
+    with pytest.raises(TypeError, match="must be str, not bytes"):
+        list(pipeline.stream_output(["ok", b"bytes"]))
+    with pytest.raises(TypeError, match="must be str, not NoneType"):
+        list(pipeline.stream_output([None]))
+
+    async def collect(chunks: object) -> list[str]:
+        return [event.chunk async for event in pipeline.stream_output_async(chunks)]  # type: ignore[arg-type]
+
+    async def async_none():
+        yield "ok"
+        yield None
+
+    with pytest.raises(TypeError, match="must be str, not NoneType"):
+        asyncio.run(collect(["ok", None]))
+    with pytest.raises(TypeError, match="must be str, not NoneType"):
+        asyncio.run(collect(async_none()))
+
+
+class _AsyncSource:
+    """Async iterator that records ``aclose`` separately from exhaustion."""
+
+    def __init__(self, chunks: list[str]) -> None:
+        self._chunks = list(chunks)
+        self.aclose_calls = 0
+
+    def __aiter__(self) -> _AsyncSource:
+        return self
+
+    async def __anext__(self) -> str:
+        if not self._chunks:
+            raise StopAsyncIteration
+        return self._chunks.pop(0)
+
+    async def aclose(self) -> None:
+        self.aclose_calls += 1
+
+
+def test_async_source_closes_only_on_early_exit():
+    pipeline = GuardrailsPipeline()
+
+    async def finished() -> _AsyncSource:
+        source = _AsyncSource(["one", "two"])
+        found = [event.chunk async for event in pipeline.stream_output_async(source)]
+        assert found == ["one", "two"]
+        return source
+
+    done = asyncio.run(finished())
+    assert done.aclose_calls == 0
+
+    pipeline.register(BlockWord("SECRET"))
+
+    async def blocked() -> _AsyncSource:
+        source = _AsyncSource(["Hello ", "SECRET", " tail"])
+        found = [event async for event in pipeline.stream_output_async(source)]
+        assert found[-1].blocked is True
+        assert found[-1].text == "Hello SECRET"
+        return source
+
+    stopped = asyncio.run(blocked())
+    assert stopped.aclose_calls == 1
+
+    async def closed_by_consumer() -> _AsyncSource:
+        source = _AsyncSource(["one", "two"])
+        agen = pipeline.stream_output_async(source)
+        event = await anext(agen)
+        assert event.chunk == "one"
+        await agen.aclose()
+        return source
+
+    closed = asyncio.run(closed_by_consumer())
+    assert closed.aclose_calls == 1
+
+
 def test_finished_stream_leaves_a_file_like_source_open():
     pipeline = GuardrailsPipeline()
     source = _OpenSource(["Hello ", "there"])
