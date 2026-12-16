@@ -216,8 +216,9 @@ class GuardrailsPipeline:
         Builtin output validation records that result and does not stop the
         stream. The iterator yields the event for a chunk that a guard blocks
         (``blocks`` is true and ``passed`` is false), then returns before
-        reading the next chunk. ``pii_restore`` does not run. Closing this
-        generator closes a source that has ``close``.
+        reading the next chunk. ``pii_restore`` does not run. A source with
+        ``close`` is closed when a guard blocks or the caller closes this
+        generator. A stream that runs to the end leaves the source open.
         """
         parts: list[str] = []
         iterator = iter(chunks)
@@ -226,11 +227,11 @@ class GuardrailsPipeline:
                 event, blocked = self._output_event(parts, chunk)
                 yield event
                 if blocked:
+                    _close_iterator(iterator)
                     return
-        finally:
-            close = getattr(iterator, "close", None)
-            if callable(close):
-                close()
+        except GeneratorExit:
+            _close_iterator(iterator)
+            raise
 
     async def stream_output_async(
         self, chunks: AsyncIterable[str] | Iterable[str]
@@ -242,7 +243,10 @@ class GuardrailsPipeline:
         the length so far, and a required keyword fails until it has appeared
         in that text. Builtin validation does not stop the stream. A blocking
         guard yields its event, then the iterator returns before the next
-        chunk. Closing this generator closes the source.
+        chunk. An async source is closed when this generator closes. A plain
+        iterator is closed only when a guard blocks or the caller closes this
+        generator, and stays open when the stream runs to the end. Each plain
+        iterator item is fetched off the event loop.
         """
         parts: list[str] = []
         if _is_async_iterable(chunks):
@@ -255,15 +259,18 @@ class GuardrailsPipeline:
             return
         iterator = iter(cast(Iterable[str], chunks))
         try:
-            for chunk in iterator:
-                event, blocked = await asyncio.to_thread(self._output_event, parts, chunk)
+            while True:
+                item: str | object = await asyncio.to_thread(_next_chunk, iterator)
+                if not isinstance(item, str):
+                    return
+                event, blocked = await asyncio.to_thread(self._output_event, parts, item)
                 yield event
                 if blocked:
+                    _close_iterator(iterator)
                     return
-        finally:
-            close = getattr(iterator, "close", None)
-            if callable(close):
-                close()
+        except GeneratorExit:
+            _close_iterator(iterator)
+            raise
 
     def _output_event(self, parts: list[str], chunk: str) -> tuple[OutputStreamEvent, bool]:
         parts.append(chunk)
@@ -321,6 +328,19 @@ class GuardrailsPipeline:
                 blocked = True
                 break
         return current, results, blocked
+
+
+_STREAM_END = object()
+
+
+def _next_chunk(iterator: Iterator[str]) -> str | object:
+    return next(iterator, _STREAM_END)
+
+
+def _close_iterator(iterator: object) -> None:
+    close = getattr(iterator, "close", None)
+    if callable(close):
+        close()
 
 
 def _is_async_iterable(
