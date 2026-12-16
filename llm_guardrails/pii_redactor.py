@@ -6,7 +6,7 @@ high-performance regex-based PII detection.
 
 from __future__ import annotations
 
-from llm_guardrails._core import pii_redact, pii_restore
+from llm_guardrails._core import pii_redact, pii_redact_batch, pii_restore, pii_restore_batch
 
 
 class PIIRedactor:
@@ -81,7 +81,16 @@ class PIIRedactor:
         """
         return pii_redact(text, self._allow_entities, self._deny_entities)
 
+    def redact_batch(self, texts: list[str]) -> list[tuple[str, dict[str, str]]]:
+        """Redact each text, in order, in one core call."""
+        return pii_redact_batch(texts, self._allow_entities, self._deny_entities)
+
     @staticmethod
     def restore(text: str, mapping: dict[str, str]) -> str:
         """Re-insert original PII values from *mapping* into *text*."""
         return pii_restore(text, mapping)
+
+    @staticmethod
+    def restore_batch(texts: list[str], mappings: list[dict[str, str]]) -> list[str]:
+        """Restore each text with the mapping at the same index."""
+        return pii_restore_batch(texts, mappings)

@@ -11,6 +11,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from llm_guardrails._core import output_validate as _output_validate
+from llm_guardrails._core import output_validate_batch as _output_validate_batch
 
 
 class ValidationIssue(BaseModel):
@@ -74,3 +75,34 @@ class OutputValidator:
             issues=issues,
             hallucination_score=hallucination_score,
         )
+
+    def validate_batch(
+        self, texts: list[str], rules: ValidationRules | None = None
+    ) -> list[ValidationResult]:
+        """Validate each text, in order, in one core call."""
+        if rules is None:
+            rules = ValidationRules()
+        schema_str = json.dumps(rules.json_schema) if rules.json_schema else None
+        rows = _output_validate_batch(
+            texts,
+            json_schema=schema_str,
+            max_length=rules.max_length,
+            check_hallucination=rules.check_hallucination,
+            hallucination_threshold=rules.hallucination_threshold,
+            required_keywords=rules.required_keywords,
+            blocked_keywords=rules.blocked_keywords,
+        )
+        results = []
+        for is_valid, issues_raw, hallucination_score in rows:
+            issues = [
+                ValidationIssue(rule=i["rule"], message=i["message"], severity=i["severity"])
+                for i in issues_raw
+            ]
+            results.append(
+                ValidationResult(
+                    is_valid=is_valid,
+                    issues=issues,
+                    hallucination_score=hallucination_score,
+                )
+            )
+        return results
