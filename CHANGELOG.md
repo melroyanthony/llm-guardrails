@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+## [0.4.0](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.4.0) (2026-12-16)
+
+### Bug Fixes
+
+* fix(deps): bump serde_json past RUSTSEC-2026-0649/0650/0659
+* fix(injection): detect blind-written injection positives
+
+### Features
+
+* feat(core): add a guard registry and stream checks
+
+### Tests
+
+* test(eval): harden the labelled guard set
+
+### Refactor
+
+* refactor(core): split the pure Rust core from the PyO3 bindings and add cargo-fuzz
+
+### CI
+
+* ci(fuzz): run fuzzing nightly and assert real pii round-trips
+
 ## [0.3.8](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.3.8) (2026-11-22)
 
 ### CI
