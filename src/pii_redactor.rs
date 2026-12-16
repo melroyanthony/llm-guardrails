@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use once_cell::sync::Lazy;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
 use regex::Regex;
 
@@ -190,9 +191,10 @@ fn allow_list_error(allow: Option<&[String]>) -> Option<String> {
     }
 }
 
-fn validate_entity_lists(allow: Option<&[String]>, deny: Option<&[String]>) -> PyResult<()> {
+#[cfg_attr(not(feature = "python"), allow(dead_code))]
+fn validate_entity_lists(allow: Option<&[String]>, deny: Option<&[String]>) -> Result<(), String> {
     if let Some(message) = allow_list_error(allow) {
-        return Err(pyo3::exceptions::PyValueError::new_err(message));
+        return Err(message);
     }
     let mut unknown = Vec::new();
     if let Some(labels) = allow {
@@ -202,15 +204,12 @@ fn validate_entity_lists(allow: Option<&[String]>, deny: Option<&[String]>) -> P
         unknown.extend(unknown_labels(labels));
     }
     if !unknown.is_empty() {
-        return Err(pyo3::exceptions::PyValueError::new_err(format!(
-            "unknown PII label(s): {}",
-            unknown.join(", ")
-        )));
+        return Err(format!("unknown PII label(s): {}", unknown.join(", ")));
     }
     Ok(())
 }
 
-fn redact_text(
+pub fn redact_text(
     text: &str,
     allow_entities: Option<&[String]>,
     deny_entities: Option<&[String]>,
@@ -266,6 +265,7 @@ fn redact_text(
 /// A label that is not one of the built-in PII labels is rejected. Names and
 /// dates of birth also need a nearby context word, and card numbers must pass
 /// the Luhn check.
+#[cfg(feature = "python")]
 #[pyfunction]
 #[pyo3(signature = (text, allow_entities=None, deny_entities=None))]
 pub fn pii_redact(
@@ -273,7 +273,8 @@ pub fn pii_redact(
     allow_entities: Option<Vec<String>>,
     deny_entities: Option<Vec<String>>,
 ) -> PyResult<(String, HashMap<String, String>)> {
-    validate_entity_lists(allow_entities.as_deref(), deny_entities.as_deref())?;
+    validate_entity_lists(allow_entities.as_deref(), deny_entities.as_deref())
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
     Ok(redact_text(
         text,
         allow_entities.as_deref(),
@@ -282,7 +283,7 @@ pub fn pii_redact(
 }
 
 /// Restore original PII values from a mapping produced by `pii_redact`.
-#[pyfunction]
+#[cfg_attr(feature = "python", pyfunction)]
 pub fn pii_restore(text: &str, mapping: HashMap<String, String>) -> String {
     let mut result = text.to_string();
     for (placeholder, original) in &mapping {

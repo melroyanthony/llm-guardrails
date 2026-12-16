@@ -1,4 +1,5 @@
 use once_cell::sync::Lazy;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
 use regex::Regex;
 
@@ -72,7 +73,7 @@ fn count_tokens(text: &str, tokens: &[&str]) -> usize {
 }
 
 /// Score text for demographic bias, returning (score, flags).
-#[pyfunction]
+#[cfg_attr(feature = "python", pyfunction)]
 pub fn bias_score(text: &str) -> (f64, Vec<String>) {
     let mut flags: Vec<String> = Vec::new();
     let mut raw_scores: Vec<f64> = Vec::new();

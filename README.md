@@ -34,7 +34,8 @@ shows the pipeline. It does not call a model.
 - 🧪 **CI** on pull requests and on pushes to `main`.
   - 🐍 ruff, mypy on `llm_guardrails/`, and pytest on Python 3.11 and 3.14.
   - 🎡 One abi3 wheel, imported on 3.11 and 3.14.
-  - 🦀 `cargo fmt`, `cargo clippy -D warnings`, and `cargo test`.
+  - 🦀 `cargo fmt`, `cargo clippy -D warnings` with and without default features, `cargo test`, and `cargo test --no-default-features`.
+  - 💥 `fuzz/` builds on nightly with cargo-fuzz. `rust-toolchain.toml` stays on stable. CI runs each target for 30 seconds.
   - 🔒 `Security` runs cargo-deny and pip-audit. `CodeQL` analyses Python and Rust
     with `build-mode: none`.
   - 📊 Python 3.14 scores `evals/v1` and uploads `eval-report.json`. Precision and
@@ -328,19 +329,25 @@ uv run ruff format --check .
 uv run mypy llm_guardrails
 uv run pytest
 cargo fmt --check
+cargo fmt --manifest-path fuzz/Cargo.toml --check
 cargo clippy --all-targets -- -D warnings
-cargo test
+cargo clippy --all-targets --no-default-features -- -D warnings
+cargo test --no-default-features
 python3 scripts/release_subject.py --self-test
 python3 scripts/release_publish.py --self-test
 ```
 
 `uv sync --locked --all-extras` builds the extension and installs the `api` extra.
 pytest and ruff come from the default `dev` dependency group, not an extra. pytest needs
-that build because the wrappers import `llm_guardrails._core`. `cargo test` runs the Rust
-tests without Python.
+that build because the wrappers import `llm_guardrails._core`. `cargo test --no-default-features`
+runs the Rust tests without Python. `cargo test` also builds the PyO3 bindings. The
+`python` feature is on by default. `fuzz/` has one libFuzzer target per guard:
+`pii`, `pii_restore`, `injection`, `bias`, and `output_validation`. Stream checks stay
+in `GuardrailsPipeline.stream_output` and have no Rust fuzz target.
 
 With [just](https://just.systems/) installed, `just setup` syncs the lockfile and runs
-`maturin develop`. `just ci` runs setup, lint, pytest, `cargo test`, the two release
+`maturin develop`. `just ci` runs setup, lint, pytest, `cargo test --no-default-features`,
+`cargo test`, the two release
 self-tests, and `python3 scripts/test_guardrails.py`. GitHub CI also runs mypy. `just ci`
 does not.
 
