@@ -15,6 +15,7 @@ from llm_guardrails._core import (
     injection_score,
     injection_score_batch,
 )
+from llm_guardrails._threads import run_blocking
 
 
 class InjectionResult(BaseModel):
@@ -53,14 +54,26 @@ class InjectionDetector:
         """Return an injection-likelihood score in ``[0.0, 1.0]``."""
         return injection_score(text)
 
+    async def score_async(self, text: str) -> float:
+        """Async ``score``. The result matches the sync call."""
+        return await run_blocking(self.score, text)
+
     def score_batch(self, texts: list[str]) -> list[float]:
         """Score each text, in order, in one core call."""
         return injection_score_batch(texts)
+
+    async def score_batch_async(self, texts: list[str]) -> list[float]:
+        """Async ``score_batch``. The result matches the sync call."""
+        return await run_blocking(self.score_batch, texts)
 
     def detect(self, text: str, threshold: float | None = None) -> bool:
         """Return ``True`` if the text is classified as a prompt injection."""
         effective = threshold if threshold is not None else self.threshold
         return self.score(text) >= effective
+
+    async def detect_async(self, text: str, threshold: float | None = None) -> bool:
+        """Async ``detect``. The result matches the sync call."""
+        return await run_blocking(self.detect, text, threshold)
 
     def analyse(self, text: str, threshold: float | None = None) -> InjectionResult:
         """Full analysis with score, boolean flag, and matched-rule labels."""
@@ -72,6 +85,10 @@ class InjectionDetector:
             matched_rules=matched_rules,
         )
 
+    async def analyse_async(self, text: str, threshold: float | None = None) -> InjectionResult:
+        """Async ``analyse``. The result matches the sync call."""
+        return await run_blocking(self.analyse, text, threshold)
+
     def analyse_batch(
         self, texts: list[str], threshold: float | None = None
     ) -> list[InjectionResult]:
@@ -82,6 +99,16 @@ class InjectionDetector:
             for score, is_injection, matched_rules in injection_analyse_batch(texts, effective)
         ]
 
+    async def analyse_batch_async(
+        self, texts: list[str], threshold: float | None = None
+    ) -> list[InjectionResult]:
+        """Async ``analyse_batch``. The result matches the sync call."""
+        return await run_blocking(self.analyse_batch, texts, threshold)
+
     def list_rules(self) -> list[dict[str, str | float]]:
         """Return a human-readable list of all active detection rules."""
         return injection_list_rules()
+
+    async def list_rules_async(self) -> list[dict[str, str | float]]:
+        """Async ``list_rules``. The result matches the sync call."""
+        return await run_blocking(self.list_rules)

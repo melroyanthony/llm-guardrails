@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Features
+
+* feat(api): add async guard calls and stream output checks off the event loop
+
 ### Performance
 
 * perf(core): release the interpreter around each guard call and score a list in one call

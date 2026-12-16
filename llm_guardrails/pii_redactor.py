@@ -7,6 +7,7 @@ high-performance regex-based PII detection.
 from __future__ import annotations
 
 from llm_guardrails._core import pii_redact, pii_redact_batch, pii_restore, pii_restore_batch
+from llm_guardrails._threads import run_blocking
 
 
 class PIIRedactor:
@@ -81,9 +82,17 @@ class PIIRedactor:
         """
         return pii_redact(text, self._allow_entities, self._deny_entities)
 
+    async def redact_async(self, text: str) -> tuple[str, dict[str, str]]:
+        """Async ``redact``. The result matches the sync call."""
+        return await run_blocking(self.redact, text)
+
     def redact_batch(self, texts: list[str]) -> list[tuple[str, dict[str, str]]]:
         """Redact each text, in order, in one core call."""
         return pii_redact_batch(texts, self._allow_entities, self._deny_entities)
+
+    async def redact_batch_async(self, texts: list[str]) -> list[tuple[str, dict[str, str]]]:
+        """Async ``redact_batch``. The result matches the sync call."""
+        return await run_blocking(self.redact_batch, texts)
 
     @staticmethod
     def restore(text: str, mapping: dict[str, str]) -> str:
@@ -91,6 +100,16 @@ class PIIRedactor:
         return pii_restore(text, mapping)
 
     @staticmethod
+    async def restore_async(text: str, mapping: dict[str, str]) -> str:
+        """Async ``restore``. The result matches the sync call."""
+        return await run_blocking(PIIRedactor.restore, text, mapping)
+
+    @staticmethod
     def restore_batch(texts: list[str], mappings: list[dict[str, str]]) -> list[str]:
         """Restore each text with the mapping at the same index."""
         return pii_restore_batch(texts, mappings)
+
+    @staticmethod
+    async def restore_batch_async(texts: list[str], mappings: list[dict[str, str]]) -> list[str]:
+        """Async ``restore_batch``. The result matches the sync call."""
+        return await run_blocking(PIIRedactor.restore_batch, texts, mappings)

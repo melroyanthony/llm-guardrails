@@ -174,8 +174,10 @@ def _remember_mapping(mapping: dict[str, str]) -> str | None:
     return stored
 
 
-def _input_response(text: str, *, remember: bool) -> tuple[InputResponse, dict[str, str], bool]:
-    pre = get_pipeline().pre_process(text)
+async def _input_response(
+    text: str, *, remember: bool
+) -> tuple[InputResponse, dict[str, str], bool]:
+    pre = await get_pipeline().pre_process_async(text)
     mapping_id = _remember_mapping(pre.pii_mapping) if remember else None
     response = InputResponse(
         sanitised_text=pre.sanitised_text,
@@ -188,8 +190,8 @@ def _input_response(text: str, *, remember: bool) -> tuple[InputResponse, dict[s
     return response, pre.pii_mapping, pre.blocked
 
 
-def _output_response(text: str, mapping: dict[str, str]) -> OutputResponse:
-    post = get_pipeline().post_process(text, mapping or None)
+async def _output_response(text: str, mapping: dict[str, str]) -> OutputResponse:
+    post = await get_pipeline().post_process_async(text, mapping or None)
     return OutputResponse(
         final_text=post.final_text,
         is_valid=post.validation.is_valid,
@@ -231,7 +233,7 @@ async def health():
 )
 async def guard_input(req: InputRequest):
     """Run input-side guardrails on user text."""
-    response, _mapping, _blocked = _input_response(req.text, remember=True)
+    response, _mapping, _blocked = await _input_response(req.text, remember=True)
     return response
 
 
@@ -239,13 +241,13 @@ async def guard_input(req: InputRequest):
 async def guard_output(req: OutputRequest):
     """Run output-side guardrails on LLM-generated text."""
     mapping = _load_mapping(req.pii_mapping_id)
-    return _output_response(req.text, mapping)
+    return await _output_response(req.text, mapping)
 
 
 @app.post("/guard/full", response_model=FullResponse, tags=["guardrails"])
 async def guard_full(req: FullRequest):
     """Full pipeline: input guardrails -> (simulated) LLM -> output guardrails."""
-    input_result, mapping, blocked = _input_response(req.text, remember=False)
+    input_result, mapping, blocked = await _input_response(req.text, remember=False)
     if blocked:
         return FullResponse(input_guard=input_result, blocked=True)
 
@@ -254,6 +256,6 @@ async def guard_full(req: FullRequest):
     )
     return FullResponse(
         input_guard=input_result,
-        output_guard=_output_response(llm_output, mapping),
+        output_guard=await _output_response(llm_output, mapping),
         blocked=False,
     )

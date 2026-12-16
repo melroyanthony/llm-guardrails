@@ -19,11 +19,15 @@ Typical usage::
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+import asyncio
+from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Iterable, Iterator
+from contextlib import aclosing
 from dataclasses import dataclass
+from typing import TypeGuard, cast
 
 from pydantic import BaseModel, Field
 
+from llm_guardrails._threads import run_blocking
 from llm_guardrails.bias_scorer import BiasReport
 from llm_guardrails.guards import (
     Guard,
@@ -160,6 +164,10 @@ class GuardrailsPipeline:
             blocked=blocked,
         )
 
+    async def pre_process_async(self, text: str) -> PreProcessResult:
+        """Async ``pre_process``. The result matches the sync call."""
+        return await run_blocking(self.pre_process, text)
+
     # ------------------------------------------------------------------
     # Post-processing (output guardrails)
     # ------------------------------------------------------------------
@@ -187,30 +195,89 @@ class GuardrailsPipeline:
             bias=bias,
         )
 
+    async def post_process_async(
+        self,
+        text: str,
+        pii_mapping: dict[str, str] | None = None,
+    ) -> PostProcessResult:
+        """Async ``post_process``. The result matches the sync call."""
+        return await run_blocking(self.post_process, text, pii_mapping)
+
     def stream_output(self, chunks: Iterable[str]) -> Iterator[OutputStreamEvent]:
         """Check each chunk of model output against the output guards.
 
-        The text is the concatenation so far, before PII restoration.
-        A guard that blocks ends the iterator before the next chunk is read.
+        Each event's ``text`` is the concatenation of chunks so far, before
+        PII restoration. Guards see that concatenation, not the chunk alone.
+        ``max_length`` uses the accumulated length, so a later chunk can fail
+        a limit earlier chunks passed. A required keyword must appear
+        somewhere in the accumulated text. Until it does, that rule fails the
+        chunk even when a later chunk would have contained the word.
+
+        Builtin output validation records that result and does not stop the
+        stream. The iterator yields the event for a chunk that a guard blocks
+        (``blocks`` is true and ``passed`` is false), then returns before
+        reading the next chunk. ``pii_restore`` does not run. Closing this
+        generator closes a source that has ``close``.
         """
         parts: list[str] = []
-        for chunk in chunks:
-            parts.append(chunk)
-            text = "".join(parts)
-            _current, results, blocked = self._run(
-                GuardStage.OUTPUT,
-                text,
-                self._context(),
-                restore=False,
-            )
-            yield OutputStreamEvent(
-                chunk=chunk,
-                text=text,
-                blocked=blocked,
-                results=results,
-            )
-            if blocked:
-                return
+        iterator = iter(chunks)
+        try:
+            for chunk in iterator:
+                event, blocked = self._output_event(parts, chunk)
+                yield event
+                if blocked:
+                    return
+        finally:
+            close = getattr(iterator, "close", None)
+            if callable(close):
+                close()
+
+    async def stream_output_async(
+        self, chunks: AsyncIterable[str] | Iterable[str]
+    ) -> AsyncIterator[OutputStreamEvent]:
+        """Async ``stream_output``.
+
+        ``chunks`` may be an async iterator or a plain iterator. Chunk checks
+        use the same accumulated text as ``stream_output``: ``max_length`` is
+        the length so far, and a required keyword fails until it has appeared
+        in that text. Builtin validation does not stop the stream. A blocking
+        guard yields its event, then the iterator returns before the next
+        chunk. Closing this generator closes the source.
+        """
+        parts: list[str] = []
+        if _is_async_iterable(chunks):
+            async with aclosing(_close_async_source(chunks)) as source:
+                async for chunk in source:
+                    event, blocked = await asyncio.to_thread(self._output_event, parts, chunk)
+                    yield event
+                    if blocked:
+                        return
+            return
+        iterator = iter(cast(Iterable[str], chunks))
+        try:
+            for chunk in iterator:
+                event, blocked = await asyncio.to_thread(self._output_event, parts, chunk)
+                yield event
+                if blocked:
+                    return
+        finally:
+            close = getattr(iterator, "close", None)
+            if callable(close):
+                close()
+
+    def _output_event(self, parts: list[str], chunk: str) -> tuple[OutputStreamEvent, bool]:
+        parts.append(chunk)
+        text = "".join(parts)
+        _current, results, blocked = self._run(
+            GuardStage.OUTPUT,
+            text,
+            self._context(),
+            restore=False,
+        )
+        return (
+            OutputStreamEvent(chunk=chunk, text=text, blocked=blocked, results=results),
+            blocked,
+        )
 
     def _context(self, pii_mapping: dict[str, str] | None = None) -> GuardContext:
         return GuardContext(
@@ -254,3 +321,19 @@ class GuardrailsPipeline:
                 blocked = True
                 break
         return current, results, blocked
+
+
+def _is_async_iterable(
+    chunks: AsyncIterable[str] | Iterable[str],
+) -> TypeGuard[AsyncIterable[str]]:
+    return hasattr(chunks, "__aiter__")
+
+
+async def _close_async_source(chunks: AsyncIterable[str]) -> AsyncGenerator[str, None]:
+    try:
+        async for chunk in chunks:
+            yield chunk
+    finally:
+        aclose = getattr(chunks, "aclose", None)
+        if callable(aclose):
+            await aclose()
