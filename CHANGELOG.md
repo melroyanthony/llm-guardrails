@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.4.0](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.4.0) (2026-12-16)
+
 ### Performance
 
 * perf(core): release the interpreter around each guard call and score a list in one call
