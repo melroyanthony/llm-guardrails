@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.4.0](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.4.0) (2026-12-16)
+
 ### Features
 
 * feat(api): add async guard calls and stream output checks off the event loop
