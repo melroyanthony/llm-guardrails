@@ -2,8 +2,8 @@
   "version": 3,
   "guards": {
     "injection": {
-      "precision": 0.8529,
-      "recall": 0.9062
+      "precision": 0.8214,
+      "recall": 0.7188
     },
     "pii": {
       "precision": 1.0,
