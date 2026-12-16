@@ -38,6 +38,8 @@ coverage.xml
 
 # Rust
 target/
+fuzz/artifacts/
+fuzz/corpus/
 *.so
 *.dylib
 *.pyd

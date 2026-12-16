@@ -1,5 +1,7 @@
 use once_cell::sync::Lazy;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3::types::{PyDict, PyList};
 use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
@@ -337,7 +339,7 @@ fn compute_score_and_matches(text: &str) -> (f64, Vec<&'static str>) {
 ///
 /// The second pass is not used by [`injection_score`]. The eval set measures
 /// its false-positive cost before any caller switches it on.
-#[pyfunction]
+#[cfg_attr(feature = "python", pyfunction)]
 pub fn injection_candidate_score(text: &str) -> f64 {
     let normalised = normalise_for_matching(text);
     let shipped = score_rules(&normalised, &RULES).0;
@@ -347,13 +349,13 @@ pub fn injection_candidate_score(text: &str) -> f64 {
 }
 
 /// Return an injection-likelihood score in [0.0, 1.0].
-#[pyfunction]
+#[cfg_attr(feature = "python", pyfunction)]
 pub fn injection_score(text: &str) -> f64 {
     compute_score_and_matches(text).0
 }
 
 /// Full analysis: returns (score, is_injection, matched_rule_labels).
-#[pyfunction]
+#[cfg_attr(feature = "python", pyfunction)]
 pub fn injection_analyse(text: &str, threshold: f64) -> (f64, bool, Vec<String>) {
     let (score, labels) = compute_score_and_matches(text);
     let is_injection = score >= threshold;
@@ -362,6 +364,7 @@ pub fn injection_analyse(text: &str, threshold: f64) -> (f64, bool, Vec<String>)
 }
 
 /// Return a list of dicts describing every active detection rule.
+#[cfg(feature = "python")]
 #[pyfunction]
 pub fn injection_list_rules(py: Python<'_>) -> PyResult<Py<PyList>> {
     let list = PyList::empty(py);

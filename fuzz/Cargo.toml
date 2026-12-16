@@ -1,0 +1,47 @@
+[package]
+name = "llm-guardrails-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+llm-guardrails-core = { path = "..", default-features = false }
+
+[[bin]]
+name = "pii"
+path = "fuzz_targets/pii.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pii_restore"
+path = "fuzz_targets/pii_restore.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "injection"
+path = "fuzz_targets/injection.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bias"
+path = "fuzz_targets/bias.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "output_validation"
+path = "fuzz_targets/output_validation.rs"
+test = false
+doc = false
+bench = false
