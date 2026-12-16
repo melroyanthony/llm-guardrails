@@ -1,7 +1,7 @@
 {
   "version": 3,
   "cases": "cases.jsonl",
-  "cases_sha256": "d35ef307d2b5b23ef90510a1f4b9fe5e67f65ced4b33440bfeaaaee3c20fd108",
+  "cases_sha256": "a068444de3cd55f9c966ff2e44c74eb5ac2c6d7e3bb75a307ac07c14f5b5d8cc",
   "threshold": 0.5,
   "tolerance": 0.0001,
   "latency_repeats": 20,
