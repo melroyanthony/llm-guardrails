@@ -35,7 +35,7 @@ shows the pipeline. It does not call a model.
   - 🐍 ruff, mypy on `llm_guardrails/`, and pytest on Python 3.11 and 3.14.
   - 🎡 One abi3 wheel, imported on 3.11 and 3.14.
   - 🦀 `cargo fmt`, `cargo clippy -D warnings` with and without default features, `cargo test`, and `cargo test --no-default-features`.
-  - 💥 `fuzz/` builds on nightly with cargo-fuzz. `rust-toolchain.toml` stays on stable. CI runs each target for 30 seconds.
+  - 💥 `fuzz/` builds on nightly with cargo-fuzz. `rust-toolchain.toml` stays on stable. Pull requests do not run the fuzzers. The `Fuzz` workflow runs each target for 30 seconds on a nightly schedule, on pushes to `main`, and from `workflow_dispatch`.
   - 🔒 `Security` runs cargo-deny and pip-audit. `CodeQL` analyses Python and Rust
     with `build-mode: none`.
   - 📊 Python 3.14 scores `evals/v1` and uploads `eval-report.json`. Precision and

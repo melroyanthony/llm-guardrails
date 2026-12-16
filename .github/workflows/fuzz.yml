@@ -1,0 +1,81 @@
+name: Fuzz
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    # 03:15 UTC, after the busier midnight window.
+    - cron: "15 3 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: fuzz-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    name: Fuzz smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Read Rust channel
+        id: rust-channel
+        run: |
+          channel="$(sed -n 's/^channel = "\([^"]*\)"$/\1/p' rust-toolchain.toml)"
+          if [[ ! "$channel" =~ ^[0-9A-Za-z._+-]+$ ]]; then
+            echo "rust-toolchain.toml channel is missing or invalid: ${channel:-<empty>}" >&2
+            exit 1
+          fi
+          echo "channel=${channel}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.rust-channel.outputs.channel }}
+
+      # The binary is compiled by stable cargo. The key still names the
+      # nightly date because that is the compiler the smoke step uses.
+      - name: Cache cargo-fuzz
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-0.12.0-nightly-2026-12-14-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install cargo-fuzz
+        run: |
+          set -euo pipefail
+          if [[ -e "$HOME/.cargo/bin/cargo-fuzz" ]]; then
+            chmod +x "$HOME/.cargo/bin/cargo-fuzz"
+          fi
+          if [[ ! -x "$HOME/.cargo/bin/cargo-fuzz" ]]; then
+            cargo install cargo-fuzz --version 0.12.0 --locked
+          fi
+          cargo fuzz --version
+
+      # libFuzzer needs nightly. rust-toolchain.toml stays on stable.
+      # rust-lld does not search gcc's lib directory, so LIBRARY_PATH
+      # points at the libstdc++ that g++ reports. Each target runs 30s.
+      - name: Build and smoke fuzz targets
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y g++
+          rustup toolchain install nightly-2026-12-14 --profile minimal --component rust-src
+          libdir="$(g++ -print-file-name=libstdc++.so)"
+          if [[ "$libdir" != /* ]]; then
+            echo "g++ did not report libstdc++.so: ${libdir}" >&2
+            exit 1
+          fi
+          export LIBRARY_PATH="$(dirname "$libdir")${LIBRARY_PATH:+:$LIBRARY_PATH}"
+          export CXX=g++
+          cargo +nightly-2026-12-14 fuzz build
+          for target in pii pii_restore injection bias output_validation; do
+            cargo +nightly-2026-12-14 fuzz run "$target" -- -max_total_time=30
+          done

@@ -91,7 +91,7 @@ jobs:
   rust:
     name: Rust
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -133,28 +133,6 @@ jobs:
 
       - name: Test without Python
         run: cargo test --no-default-features
-
-      # libFuzzer needs nightly. rust-toolchain.toml stays on stable.
-      # rust-lld does not search gcc's lib directory, so LIBRARY_PATH
-      # points at the libstdc++ that g++ reports. Each target runs 30s.
-      - name: Build and smoke fuzz targets
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y g++
-          rustup toolchain install nightly-2026-12-14 --profile minimal --component rust-src
-          cargo install cargo-fuzz --version 0.12.0 --locked
-          libdir="$(g++ -print-file-name=libstdc++.so)"
-          if [[ "$libdir" != /* ]]; then
-            echo "g++ did not report libstdc++.so: ${libdir}" >&2
-            exit 1
-          fi
-          export LIBRARY_PATH="$(dirname "$libdir")${LIBRARY_PATH:+:$LIBRARY_PATH}"
-          export CXX=g++
-          cargo +nightly-2026-12-14 fuzz build
-          for target in pii pii_restore injection bias output_validation; do
-            cargo +nightly-2026-12-14 fuzz run "$target" -- -max_total_time=30
-          done
 
   wheel:
     name: Wheel smoke
