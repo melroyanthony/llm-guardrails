@@ -12,8 +12,9 @@ setup:
 # Same as setup
 build: setup
 
-# Rust tests and pytest
+# Rust tests and pytest. The first cargo test does not need Python.
 test:
+    cargo test --no-default-features
     cargo test
     uv run pytest
 
@@ -22,7 +23,9 @@ lint:
     uv run ruff check .
     uv run ruff format --check .
     cargo fmt --check
+    cargo fmt --manifest-path fuzz/Cargo.toml --check
     cargo clippy --all-targets -- -D warnings
+    cargo clippy --all-targets --no-default-features -- -D warnings
 
 # Format Python and Rust
 fmt:

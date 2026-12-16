@@ -44,7 +44,8 @@ Run `uv run --with maturin maturin develop` again after you change Rust.
 just test
 ```
 
-`cargo test` runs the Rust tests in `src/`. `uv run pytest` runs `tests/`.
+`just test` runs `cargo test --no-default-features`, then `cargo test`, then `uv run pytest`.
+The first command builds the guards with the `python` feature off. `uv run pytest` runs `tests/`.
 
 ## Lint and format
 
@@ -61,7 +62,9 @@ just fmt
 - `uv run ruff check .`
 - `uv run ruff format --check .`
 - `cargo fmt --check`
+- `cargo fmt --manifest-path fuzz/Cargo.toml --check`
 - `cargo clippy --all-targets -- -D warnings`
+- `cargo clippy --all-targets --no-default-features -- -D warnings`
 
 `just fmt` writes formatting with `uv run ruff format .` and `cargo fmt`.
 
