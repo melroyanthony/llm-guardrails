@@ -33,6 +33,7 @@ from api.pii_store import (
     MappingStore,
     mapping_nbytes,
 )
+from llm_guardrails.injection_detector import ContextGuardResult, ContextItem, guard_context_async
 from llm_guardrails.pipeline import GuardrailsPipeline
 
 MAX_TEXT_LENGTH = 8_000
@@ -148,6 +149,11 @@ class FullResponse(BaseModel):
     blocked: bool
 
 
+class ContextGuardRequest(_RequestModel):
+    items: list[ContextItem]
+    threshold: float = 0.5
+
+
 class HealthResponse(BaseModel):
     status: str
     version: str
@@ -242,6 +248,15 @@ async def guard_output(req: OutputRequest):
     """Run output-side guardrails on LLM-generated text."""
     mapping = _load_mapping(req.pii_mapping_id)
     return await _output_response(req.text, mapping)
+
+
+@app.post("/guard/context", response_model=ContextGuardResult, tags=["guardrails"])
+async def guard_context_route(req: ContextGuardRequest):
+    """Scan retrieved documents, tool results, and MCP payloads for injection."""
+    try:
+        return await guard_context_async(req.items, threshold=req.threshold)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.post("/guard/full", response_model=FullResponse, tags=["guardrails"])

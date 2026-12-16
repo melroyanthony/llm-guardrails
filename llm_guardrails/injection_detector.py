@@ -6,7 +6,10 @@ engine provides compiled regex matching for all detection rules.
 
 from __future__ import annotations
 
-from pydantic import BaseModel
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict
 
 from llm_guardrails._core import (
     injection_analyse,
@@ -29,6 +32,34 @@ class InjectionResult(BaseModel):
 
     matched_rules: list[str]
     """Human-readable labels of the rules that fired."""
+
+
+CONTEXT_SOURCES = frozenset({"document", "tool", "mcp"})
+
+
+class ContextItem(BaseModel):
+    """One retrieved document, tool result, or MCP payload to scan."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str
+    source: str
+    id: str | None = None
+
+
+class ContextItemResult(BaseModel):
+    """The existing injection result for one context item."""
+
+    id: str | None
+    source: str
+    injection: InjectionResult
+
+
+class ContextGuardResult(BaseModel):
+    """Per-item injection results and whether any item should be blocked."""
+
+    items: list[ContextItemResult]
+    blocked: bool
 
 
 class InjectionDetector:
@@ -112,3 +143,72 @@ class InjectionDetector:
     async def list_rules_async(self) -> list[dict[str, str | float]]:
         """Async ``list_rules``. The result matches the sync call."""
         return await run_blocking(self.list_rules)
+
+
+def guard_context(
+    items: Sequence[ContextItem | Mapping[str, Any]],
+    *,
+    threshold: float = 0.5,
+) -> ContextGuardResult:
+    """Scan retrieved context before it reaches the model.
+
+    Each item is ``text`` plus a ``source`` of ``document``, ``tool``, or
+    ``mcp``, and an optional ``id``. The injection score is the same one
+    ``InjectionDetector.analyse`` returns. ``blocked`` is true when any item
+    is at or above ``threshold`` (default ``0.5``). This does not add rules.
+    The same misses that apply to a user prompt apply to a document or a
+    tool result. See the blind injection numbers in the README.
+    """
+    if isinstance(threshold, bool) or not isinstance(threshold, (int, float)):
+        raise TypeError(f"threshold must be a number, not {type(threshold).__name__}")
+    if isinstance(items, (str, bytes)) or not isinstance(items, Sequence):
+        raise TypeError(f"items must be a sequence of context items, not {type(items).__name__}")
+    parsed = [_read_context_item(index, item) for index, item in enumerate(items)]
+    analysed = InjectionDetector(threshold=float(threshold)).analyse_batch(
+        [text for text, _source, _item_id in parsed]
+    )
+    results = [
+        ContextItemResult(id=item_id, source=source, injection=injection)
+        for (_text, source, item_id), injection in zip(parsed, analysed, strict=True)
+    ]
+    return ContextGuardResult(
+        items=results,
+        blocked=any(item.injection.is_injection for item in results),
+    )
+
+
+async def guard_context_async(
+    items: Sequence[ContextItem | Mapping[str, Any]],
+    *,
+    threshold: float = 0.5,
+) -> ContextGuardResult:
+    """Async ``guard_context``. The result matches the sync call."""
+    return await run_blocking(guard_context, items, threshold=threshold)
+
+
+def _read_context_item(index: int, item: object) -> tuple[str, str, str | None]:
+    if isinstance(item, ContextItem):
+        text: object = item.text
+        source: object = item.source
+        item_id: object = item.id
+    elif isinstance(item, Mapping):
+        text = item.get("text")
+        source = item.get("source")
+        item_id = item.get("id")
+    else:
+        raise TypeError(f"items[{index}] must be a context item, not {type(item).__name__}")
+    if not isinstance(text, str):
+        raise TypeError(f"items[{index}].text must be str, not {type(text).__name__}")
+    if text.strip() == "":
+        raise ValueError(f"items[{index}].text must not be empty")
+    if not isinstance(source, str):
+        raise TypeError(f"items[{index}].source must be str, not {type(source).__name__}")
+    if source not in CONTEXT_SOURCES:
+        raise ValueError(
+            f"items[{index}].source must be one of document, tool, mcp, not {source!r}"
+        )
+    if item_id is not None and not isinstance(item_id, str):
+        raise TypeError(f"items[{index}].id must be str or null, not {type(item_id).__name__}")
+    if isinstance(item_id, str) and item_id.strip() == "":
+        raise ValueError(f"items[{index}].id must not be empty")
+    return text, source, item_id

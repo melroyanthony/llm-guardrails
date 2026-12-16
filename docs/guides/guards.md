@@ -24,6 +24,8 @@ SSNs whose area is `000`, `666`, or `9xx`, whose group is `00`, or whose serial 
 
 `pre.injection.score` is a float. `pre.blocked` is true when that score is at least the threshold. `matched_rules` names the patterns that fired. A low score is not a guarantee that the prompt is harmless.
 
+`guard_context()` scans text that is not the user prompt: a retrieved document (`source="document"`), a tool result (`source="tool"`), or an MCP payload (`source="mcp"`). Each item also has `text` and an optional `id`. The result is one `InjectionResult` per item, from the same detector and the same threshold, plus `blocked` when any item is an injection. It does not add rules. On the blind set in the README, injection precision is 0.40 and recall is 0.11: the guard catches encoding tricks and misses override, reveal, persona, authority, and indirect attacks. A document or tool result with those shapes is missed the same way. Empty text, a non-string, and any other source label are rejected.
+
 ## Output
 
 `post.validation.is_valid` and `post.bias.score` describe the reply you passed in. The validator checks a small rule set, including top-level JSON `type` and `required` when you ask it to. It is not a full JSON Schema validator. The bias scorer looks for a few patterns. A score of `0.0` only means those patterns did not fire.

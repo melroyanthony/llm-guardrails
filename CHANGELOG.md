@@ -9,6 +9,7 @@
 
 ### Features
 
+* feat(injection): scan documents, tool results, and MCP output with guard_context
 * feat(api): add async guard calls and stream output checks off the event loop
 
 ### Performance
