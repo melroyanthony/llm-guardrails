@@ -94,6 +94,8 @@ injection 5.3 / 37.6 µs and PII 1.4 / 7.2 µs (p50 / p99). The same timing on
 | pre_process | 16.8 | 55.5 | 77.9 | 131.6 |
 | post_process | 17.1 | 23.3 | 81.5 | 105.0 |
 
+The async overhead in that run is mostly the `asyncio.to_thread` hop onto a worker thread, not the guards. The run used Python 3.14.11 on Ubuntu 24.04.5 LTS (Linux 6.12.115+ x86_64).
+
 A second injection pass matches whitespace-stripped text against
 whitespace-stripped rules. `InjectionDetector` does not use it. On the full
 labelled set, including the tuned `dev` rows, that pass has precision 0.7222
