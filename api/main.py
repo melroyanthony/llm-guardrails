@@ -109,6 +109,7 @@ def _json_safe(value: object) -> object:
 
 @app.exception_handler(RequestValidationError)
 async def validation_errors_are_json(request: object, exc: RequestValidationError) -> JSONResponse:
+    """Return a 422 list, with non-finite floats replaced by strings."""
     # Encode first: a validator's ctx holds the exception object. Then scrub
     # non-finite floats, which the encoder leaves in place.
     detail = _json_safe(jsonable_encoder(exc.errors()))
@@ -120,10 +121,14 @@ class _RequestModel(BaseModel):
 
 
 class InputRequest(_RequestModel):
+    """User prompt for ``/guard/input``."""
+
     text: str = Field(..., max_length=MAX_TEXT_LENGTH, description="User prompt to guard.")
 
 
 class OutputRequest(_RequestModel):
+    """Model text, and an optional mapping id, for ``/guard/output``."""
+
     text: str = Field(
         ...,
         max_length=MAX_TEXT_LENGTH,
@@ -140,6 +145,8 @@ class OutputRequest(_RequestModel):
 
 
 class FullRequest(_RequestModel):
+    """User prompt, and an optional canned model reply, for ``/guard/full``."""
+
     text: str = Field(
         ...,
         max_length=MAX_TEXT_LENGTH,
@@ -156,6 +163,8 @@ class FullRequest(_RequestModel):
 
 
 class InputResponse(BaseModel):
+    """Input-guard result. The placeholder map stays on the server."""
+
     sanitised_text: str
     pii_mapping_id: str | None
     injection_score: float
@@ -165,6 +174,8 @@ class InputResponse(BaseModel):
 
 
 class OutputResponse(BaseModel):
+    """Output-guard result after validation, bias scoring, and PII restore."""
+
     final_text: str
     is_valid: bool
     validation_issues: list[dict[str, str]]
@@ -174,6 +185,8 @@ class OutputResponse(BaseModel):
 
 
 class FullResponse(BaseModel):
+    """Input-guard result, and the output guard when the input was not blocked."""
+
     input_guard: InputResponse
     output_guard: OutputResponse | None = None
     blocked: bool
@@ -186,12 +199,16 @@ class ContextItemIn(ContextItem):
 
 
 class ContextGuardRequest(_RequestModel):
+    """Documents, tool results, or MCP payloads to scan, plus a threshold."""
+
     items: list[ContextItemIn] = Field(max_length=MAX_CONTEXT_ITEMS)
     # strict so JSON true is not coerced to 1.0. ge/le reject NaN and infinities.
     threshold: float = Field(0.5, ge=0.0, le=1.0, strict=True)
 
 
 class HealthResponse(BaseModel):
+    """Process status and the installed distribution version."""
+
     status: str
     version: str
 

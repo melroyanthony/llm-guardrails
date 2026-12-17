@@ -73,6 +73,7 @@ class GuardRegistry:
     """Ordered map of guards. Each name is registered once."""
 
     def __init__(self) -> None:
+        """Start with no guards."""
         self._guards: dict[str, Guard] = {}
 
     def register(self, guard: Guard) -> None:
@@ -110,7 +111,7 @@ class GuardRegistry:
         pii_allow_entities: list[str] | None = None,
         pii_deny_entities: list[str] | None = None,
     ) -> GuardRegistry:
-        """The PII, injection, validation, and bias guards, plus PII restore."""
+        """Build the PII, injection, validation, and bias guards, plus PII restore."""
         registry = cls()
         registry.register(PiiGuard(pii_allow_entities, pii_deny_entities))
         registry.register(InjectionGuard())
@@ -131,9 +132,11 @@ class PiiGuard(Guard):
         allow_entities: list[str] | None = None,
         deny_entities: list[str] | None = None,
     ) -> None:
+        """Build the redactor from the allow and deny labels."""
         self._redactor = PIIRedactor(allow_entities=allow_entities, deny_entities=deny_entities)
 
     def check(self, text: str, *, context: GuardContext) -> GuardResult:
+        """Redact ``text`` and store the placeholder map on ``context``."""
         sanitised, mapping = self._redactor.redact(text)
         context.pii_mapping.clear()
         context.pii_mapping.update(mapping)
@@ -153,9 +156,11 @@ class InjectionGuard(Guard):
     stage = GuardStage.INPUT
 
     def __init__(self) -> None:
+        """Build the detector at the default threshold."""
         self._detector = InjectionDetector()
 
     def check(self, text: str, *, context: GuardContext) -> GuardResult:
+        """Block when the injection score reaches the context threshold."""
         injection = self._detector.analyse(text, threshold=context.injection_threshold)
         return GuardResult(
             name=self.name,
@@ -175,9 +180,11 @@ class OutputValidationGuard(Guard):
     stage = GuardStage.OUTPUT
 
     def __init__(self) -> None:
+        """Build the output validator."""
         self._validator = OutputValidator()
 
     def check(self, text: str, *, context: GuardContext) -> GuardResult:
+        """Record validation. A failure does not stop later guards."""
         validation = self._validator.validate(text, context.validation_rules)
         return GuardResult(
             name=self.name,
@@ -196,9 +203,11 @@ class BiasGuard(Guard):
     stage = GuardStage.OUTPUT
 
     def __init__(self) -> None:
+        """Build the bias scorer."""
         self._scorer = BiasScorer()
 
     def check(self, text: str, *, context: GuardContext) -> GuardResult:
+        """Score bias patterns. The score does not stop the pipeline."""
         bias = self._scorer.score(text)
         return GuardResult(
             name=self.name,
@@ -217,15 +226,16 @@ class PiiRestoreGuard(Guard):
     stage = GuardStage.OUTPUT
 
     def check(self, text: str, *, context: GuardContext) -> GuardResult:
+        """Put original PII back when the context still holds a map."""
         restored = PIIRedactor.restore(text, context.pii_mapping) if context.pii_mapping else text
         return GuardResult(name=self.name, passed=True, blocks=False, text=restored)
 
 
 def empty_injection() -> InjectionResult:
-    """Injection result used when that guard does not run."""
+    """Return the injection result used when that guard does not run."""
     return InjectionResult(score=0.0, is_injection=False, matched_rules=[])
 
 
 def empty_validation() -> ValidationResult:
-    """Validation result used when that guard does not run."""
+    """Return the validation result used when that guard does not run."""
     return ValidationResult(is_valid=True)

@@ -2,16 +2,20 @@
 
 ## Unreleased
 
+### Breaking changes
+
+* An injection threshold outside `[0, 1]`, including NaN, raises `ValueError`; a bool or non-number raises `TypeError`. This applies to `InjectionDetector`, its per-call `detect`/`analyse`/`analyse_batch` (and async variants), and `guard_context` (and `guard_context_async`). `GuardrailsPipeline(injection_threshold=)` raises the same `ValueError` for an out-of-range value or NaN on its first injection check, not at construction.
+
 ### Bug Fixes
 
 * fix(api): do not close a finished stream source on the sync, plain, or async path (#80)
 * fix(api): fetch plain stream iterators off the event loop
+* fix(api): cap guard_context requests and reject an out-of-range or boolean threshold
 
 ### Features
 
 * feat(injection): scan documents, tool results, and MCP output with guard_context
 * docs: map guards to the OWASP Top 10 for LLM Applications (2025)
-* fix(api): cap guard_context requests and reject an out-of-range or boolean threshold
 * feat(api): add async guard calls and stream output checks off the event loop
 
 ### Performance

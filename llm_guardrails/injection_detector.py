@@ -73,14 +73,12 @@ class InjectionDetector:
     a person named Dan is not flagged. ``do anything now`` still matches in
     any case.
 
-    Parameters
-    ----------
-    threshold : float
-        Score at or above which ``detect`` returns ``True``.
-        Defaults to ``0.5``.
+    ``threshold`` is the score at or above which ``detect`` returns ``True``.
+    It defaults to ``0.5``.
     """
 
     def __init__(self, threshold: float = 0.5) -> None:
+        """Set the score at or above which ``detect`` returns true."""
         self.threshold = _require_threshold(threshold)
 
     def score(self, text: str) -> float:

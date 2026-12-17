@@ -21,10 +21,12 @@ class LimitRequestBody:
     """Stop reading once ``max_bytes`` of request body has arrived."""
 
     def __init__(self, app: Callable, max_bytes: int) -> None:
+        """Store the wrapped app and the body cap."""
         self.app = app
         self.max_bytes = max_bytes
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Reject a body over the cap, then call the wrapped app."""
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
