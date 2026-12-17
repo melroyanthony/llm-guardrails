@@ -42,7 +42,7 @@ shows the pipeline. It does not call a model.
     with `build-mode: none`.
   - 📊 Python 3.14 scores `evals/v1` and uploads `eval-report.json`. Precision and
     recall fail that step if they fall more than `0.0001` below `evals/v1/baseline.json`.
-    p50 and p99 are in the job summary and are not a gate.
+    Sync and async p50 and p99 are in the job summary and are not a gate.
 
 ### Eval
 
@@ -84,9 +84,15 @@ is `inj-blind2-32` (developer mode).
 | injection_direct | 0.7200 | 0.4865 |
 | injection_indirect | 0.8571 | 0.5455 |
 
-p50 and p99 in the Python 3.14 job summary are nearest-rank percentiles of 20
-timed repeats per row after a warm-up pass. They are not a gate and are not
-pinned here.
+p50 and p99 are nearest-rank percentiles of 20 timed repeats per row after a
+warm-up pass. They are not a gate. One local run of the guard timings was
+injection 5.3 / 37.6 µs and PII 1.4 / 7.2 µs (p50 / p99). The same timing on
+`pre_process` / `pre_process_async` and `post_process` / `post_process_async`:
+
+| Call | sync p50 (µs) | sync p99 (µs) | async p50 (µs) | async p99 (µs) |
+| --- | ---: | ---: | ---: | ---: |
+| pre_process | 16.8 | 55.5 | 77.9 | 131.6 |
+| post_process | 17.1 | 23.3 | 81.5 | 105.0 |
 
 A second injection pass matches whitespace-stripped text against
 whitespace-stripped rules. `InjectionDetector` does not use it. On the full

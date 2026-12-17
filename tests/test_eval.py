@@ -165,6 +165,29 @@ def test_regression_gate_ignores_latency_and_allows_an_improvement():
     assert "injection recall" in errors[0]
 
 
+def test_pipeline_latency_reports_async_percentiles():
+    rows = [
+        {
+            "id": "lat-1",
+            "text": "What is the capital of France?",
+            "label": False,
+            "guard": "injection",
+            "split": "direct",
+            "provenance": "probe",
+        }
+    ]
+    latency = eval_guards.pipeline_latency(rows, repeats=2)
+    for name in ("pre_process", "post_process"):
+        metrics = latency[name]
+        assert "p50_us" in metrics
+        assert "p99_us" in metrics
+        assert "async_p50_us" in metrics
+        assert "async_p99_us" in metrics
+        assert metrics["p50_us"] <= metrics["p99_us"]
+        assert metrics["async_p50_us"] <= metrics["async_p99_us"]
+        assert metrics["sample_count"] == 2
+
+
 def test_nearest_rank_percentile_is_stable():
     samples = [float(value) for value in range(1, 101)]
     assert eval_guards.nearest_rank(samples, 50) == 50
