@@ -8,6 +8,7 @@ Endpoints
 ---------
 POST /guard/input   -- Run input guardrails (PII redaction + injection detection)
 POST /guard/output  -- Run output guardrails (validation + bias scoring + PII restore)
+POST /guard/context -- Scan documents, tool results, and MCP payloads
 POST /guard/full    -- Full pipeline: input guards -> simulated LLM -> output guards
 GET  /health        -- Health check
 
@@ -20,10 +21,13 @@ popped on the first ``/guard/output`` call. It is not shared across workers.
 
 from __future__ import annotations
 
+import math
 from importlib.metadata import PackageNotFoundError, version
 
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from api.body_limit import LimitRequestBody
 from api.pii_store import (
@@ -37,6 +41,10 @@ from llm_guardrails.injection_detector import ContextGuardResult, ContextItem, g
 from llm_guardrails.pipeline import GuardrailsPipeline
 
 MAX_TEXT_LENGTH = 8_000
+# One request is one retrieval batch. Typical top-k is under 20. 64 is above
+# that, and it still stops a client from sending a long list of short strings
+# that fits under the 32 KiB body cap.
+MAX_CONTEXT_ITEMS = 64
 MAX_BODY_BYTES = 32 * 1024
 MAPPING_TTL_SECONDS = 15 * 60
 MAX_MAPPING_ENTRIES = DEFAULT_MAX_ENTRIES
@@ -83,6 +91,24 @@ app = FastAPI(
     version=package_version(),
 )
 app.add_middleware(LimitRequestBody, max_bytes=MAX_BODY_BYTES)
+
+
+def _json_safe(value: object) -> object:
+    """Drop non-finite floats so a 422 body can be serialised."""
+    if isinstance(value, float) and not math.isfinite(value):
+        if math.isnan(value):
+            return "NaN"
+        return "Infinity" if value > 0 else "-Infinity"
+    if isinstance(value, dict):
+        return {key: _json_safe(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_json_safe(item) for item in value]
+    return value
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_errors_are_json(request: object, exc: RequestValidationError) -> JSONResponse:
+    return JSONResponse(status_code=422, content={"detail": _json_safe(exc.errors())})
 
 
 class _RequestModel(BaseModel):
@@ -149,9 +175,22 @@ class FullResponse(BaseModel):
     blocked: bool
 
 
+class ContextItemIn(ContextItem):
+    """Route item: the library source labels, with the demo text cap."""
+
+    text: str = Field(..., max_length=MAX_TEXT_LENGTH)
+
+
 class ContextGuardRequest(_RequestModel):
-    items: list[ContextItem]
-    threshold: float = 0.5
+    items: list[ContextItemIn] = Field(max_length=MAX_CONTEXT_ITEMS)
+    threshold: float = Field(0.5, ge=0.0, le=1.0)
+
+    @field_validator("threshold")
+    @classmethod
+    def threshold_is_finite(cls, value: float) -> float:
+        if isinstance(value, bool) or not math.isfinite(value):
+            raise ValueError("threshold must be a finite number from 0 to 1")
+        return value
 
 
 class HealthResponse(BaseModel):

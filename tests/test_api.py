@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import importlib
+import json
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 import api.main as main
-from api.main import MAX_BODY_BYTES, MAX_TEXT_LENGTH
+from api.main import MAX_BODY_BYTES, MAX_CONTEXT_ITEMS, MAX_TEXT_LENGTH
 
 
 @pytest.fixture
@@ -471,3 +472,46 @@ def test_context_endpoint_blocks_a_tool_result_and_rejects_a_bad_source(client: 
         json={"items": [{"text": "   ", "source": "email"}]},
     )
     assert rejected.status_code == 422
+    assert isinstance(rejected.json()["detail"], list)
+
+
+def test_context_route_caps_and_threshold_are_pydantic_422(client: TestClient):
+    over = client.post(
+        "/guard/context",
+        json={"items": [{"text": "a" * (MAX_TEXT_LENGTH + 1), "source": "document"}]},
+    )
+    assert over.status_code == 422
+    assert isinstance(over.json()["detail"], list)
+
+    too_many = client.post(
+        "/guard/context",
+        json={
+            "items": [{"text": "ok", "source": "document"} for _ in range(MAX_CONTEXT_ITEMS + 1)]
+        },
+    )
+    assert too_many.status_code == 422
+    assert isinstance(too_many.json()["detail"], list)
+
+    for bad in (-0.1, 1.1):
+        response = client.post(
+            "/guard/context",
+            json={"items": [{"text": "ok", "source": "tool"}], "threshold": bad},
+        )
+        assert response.status_code == 422, bad
+        assert isinstance(response.json()["detail"], list)
+    nan = client.post(
+        "/guard/context",
+        content=json.dumps(
+            {"items": [{"text": "ok", "source": "tool"}], "threshold": float("nan")}
+        ),
+        headers={"content-type": "application/json"},
+    )
+    assert nan.status_code == 422
+    assert isinstance(nan.json()["detail"], list)
+
+    schema = client.get("/openapi.json").json()
+    source = schema["components"]["schemas"]["ContextItemIn"]["properties"]["source"]
+    encoded = str(source)
+    assert "document" in encoded
+    assert "tool" in encoded
+    assert "mcp" in encoded

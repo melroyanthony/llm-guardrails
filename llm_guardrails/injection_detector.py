@@ -7,7 +7,7 @@ engine provides compiled regex matching for all detection rules.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict
 
@@ -34,7 +34,9 @@ class InjectionResult(BaseModel):
     """Human-readable labels of the rules that fired."""
 
 
-CONTEXT_SOURCES = frozenset({"document", "tool", "mcp"})
+ContextSource = Literal["document", "tool", "mcp"]
+CONTEXT_SOURCES = frozenset(get_args(ContextSource))
+_CONTEXT_KEYS = frozenset({"text", "source", "id"})
 
 
 class ContextItem(BaseModel):
@@ -43,7 +45,7 @@ class ContextItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     text: str
-    source: str
+    source: ContextSource
     id: str | None = None
 
 
@@ -79,7 +81,7 @@ class InjectionDetector:
     """
 
     def __init__(self, threshold: float = 0.5) -> None:
-        self.threshold = threshold
+        self.threshold = _require_threshold(threshold)
 
     def score(self, text: str) -> float:
         """Return an injection-likelihood score in ``[0.0, 1.0]``."""
@@ -99,7 +101,7 @@ class InjectionDetector:
 
     def detect(self, text: str, threshold: float | None = None) -> bool:
         """Return ``True`` if the text is classified as a prompt injection."""
-        effective = threshold if threshold is not None else self.threshold
+        effective = self.threshold if threshold is None else _require_threshold(threshold)
         return self.score(text) >= effective
 
     async def detect_async(self, text: str, threshold: float | None = None) -> bool:
@@ -108,7 +110,7 @@ class InjectionDetector:
 
     def analyse(self, text: str, threshold: float | None = None) -> InjectionResult:
         """Full analysis with score, boolean flag, and matched-rule labels."""
-        effective = threshold if threshold is not None else self.threshold
+        effective = self.threshold if threshold is None else _require_threshold(threshold)
         score, is_injection, matched_rules = injection_analyse(text, effective)
         return InjectionResult(
             score=score,
@@ -124,7 +126,7 @@ class InjectionDetector:
         self, texts: list[str], threshold: float | None = None
     ) -> list[InjectionResult]:
         """Analyse each text, in order, in one core call."""
-        effective = threshold if threshold is not None else self.threshold
+        effective = self.threshold if threshold is None else _require_threshold(threshold)
         return [
             InjectionResult(score=score, is_injection=is_injection, matched_rules=matched_rules)
             for score, is_injection, matched_rules in injection_analyse_batch(texts, effective)
@@ -159,12 +161,11 @@ def guard_context(
     The same misses that apply to a user prompt apply to a document or a
     tool result. See the blind injection numbers in the README.
     """
-    if isinstance(threshold, bool) or not isinstance(threshold, (int, float)):
-        raise TypeError(f"threshold must be a number, not {type(threshold).__name__}")
+    threshold = _require_threshold(threshold)
     if isinstance(items, (str, bytes)) or not isinstance(items, Sequence):
         raise TypeError(f"items must be a sequence of context items, not {type(items).__name__}")
     parsed = [_read_context_item(index, item) for index, item in enumerate(items)]
-    analysed = InjectionDetector(threshold=float(threshold)).analyse_batch(
+    analysed = InjectionDetector(threshold=threshold).analyse_batch(
         [text for text, _source, _item_id in parsed]
     )
     results = [
@@ -192,6 +193,10 @@ def _read_context_item(index: int, item: object) -> tuple[str, str, str | None]:
         source: object = item.source
         item_id: object = item.id
     elif isinstance(item, Mapping):
+        unknown = [str(key) for key in item if key not in _CONTEXT_KEYS]
+        if unknown:
+            names = ", ".join(sorted(unknown))
+            raise ValueError(f"items[{index}] has unknown key(s): {names}")
         text = item.get("text")
         source = item.get("source")
         item_id = item.get("id")
@@ -212,3 +217,12 @@ def _read_context_item(index: int, item: object) -> tuple[str, str, str | None]:
     if isinstance(item_id, str) and item_id.strip() == "":
         raise ValueError(f"items[{index}].id must not be empty")
     return text, source, item_id
+
+
+def _require_threshold(threshold: object) -> float:
+    """Reject a bool, a non-number, NaN, or a value outside ``[0, 1]``."""
+    if isinstance(threshold, bool) or not isinstance(threshold, (int, float)):
+        raise TypeError(f"threshold must be a number, not {type(threshold).__name__}")
+    if not (0 <= threshold <= 1):
+        raise ValueError("threshold must be between 0 and 1")
+    return float(threshold)
