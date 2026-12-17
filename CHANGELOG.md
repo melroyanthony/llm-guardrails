@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.4.0](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.4.0) (2026-12-17)
+
 ### Breaking changes
 
 * An injection threshold outside `[0, 1]`, including NaN, raises `ValueError`; a bool or non-number raises `TypeError`. This applies to `InjectionDetector`, its per-call `detect`/`analyse`/`analyse_batch` (and async variants), and `guard_context` (and `guard_context_async`). `GuardrailsPipeline(injection_threshold=)` raises the same errors at construction, and `GuardContext.injection_threshold` rejects a bool, NaN, or a value outside `[0, 1]`.
