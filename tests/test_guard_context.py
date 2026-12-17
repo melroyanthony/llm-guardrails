@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 
 import pytest
 
@@ -65,3 +66,14 @@ def test_guard_context_rejects_bad_inputs():
         guard_context([{"text": BENIGN, "source": "tool", "id": ""}])
     with pytest.raises(TypeError, match="threshold must be a number"):
         guard_context([{"text": BENIGN, "source": "mcp"}], threshold="high")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match=r"items\[0\] has unknown key\(s\): note"):
+        guard_context([{"text": BENIGN, "source": "document", "note": "extra"}])
+    for bad in (-0.1, 1.1, math.nan):
+        with pytest.raises(ValueError, match="between 0 and 1"):
+            guard_context([{"text": BENIGN, "source": "mcp"}], threshold=bad)
+        with pytest.raises(ValueError, match="between 0 and 1"):
+            InjectionDetector(threshold=bad)
+        with pytest.raises(ValueError, match="between 0 and 1"):
+            InjectionDetector().detect(BENIGN, threshold=bad)
+        with pytest.raises(ValueError, match="between 0 and 1"):
+            InjectionDetector().analyse(BENIGN, threshold=bad)
