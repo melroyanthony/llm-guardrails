@@ -40,7 +40,7 @@ jobs:
       contents: write
       # gh pr create for release/vX.Y.Z. This job does not push main.
       pull-requests: write
-      # Dispatch ci.yml on the release branch, and list Release runs.
+      # Dispatch the check workflows on the release branch, and list Release runs.
       actions: write
     steps:
       - name: Checkout
@@ -90,13 +90,17 @@ jobs:
             exit 0
           fi
           # _ensure_pr has opened the pull request. GITHUB_TOKEN does not
-          # start pull_request workflows, so dispatch CI on that branch.
+          # start pull_request workflows, so dispatch CI, Docs, CodeQL,
+          # and Security on that branch.
           version="$(python3 -c 'import json; print(json.load(open("/tmp/decision.json"))["version"])')"
           ref="release/v${version}"
           if git ls-remote --exit-code --heads origin "refs/heads/${ref}" >/dev/null 2>&1; then
             gh workflow run ci.yml --ref "$ref"
+            gh workflow run docs.yml --ref "$ref"
+            gh workflow run security.yml --ref "$ref"
+            gh workflow run codeql.yml --ref "$ref"
           else
-            echo "no ${ref}; CI was not dispatched"
+            echo "no ${ref}; checks were not dispatched"
           fi
           # The pull request is open. Tag and PyPI wait for a person to merge it.
           echo "published=false" >> "$GITHUB_OUTPUT"

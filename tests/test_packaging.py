@@ -89,7 +89,17 @@ def test_release_publishes_inside_release_yml():
     release_job = jobs.split("\n  release:", 1)[1].split("\n  ship:", 1)[0]
     assert "actions: write" in release_job
     assert "actions: read" not in release_job
-    assert "gh workflow run ci.yml --ref" in release_job
+    assert 'gh workflow run ci.yml --ref "$ref"' in release_job
+    assert 'gh workflow run docs.yml --ref "$ref"' in release_job
+    assert 'gh workflow run security.yml --ref "$ref"' in release_job
+    assert 'gh workflow run codeql.yml --ref "$ref"' in release_job
+    docs = (ROOT / ".github/workflows/docs.yml").read_text(encoding="utf-8")
+    deploy = docs.split("\n  deploy:", 1)[1]
+    assert "github.event_name == 'workflow_dispatch'" in deploy
+    assert "!startsWith(github.ref, 'refs/heads/release/')" in deploy
+    for name in ("security.yml", "codeql.yml"):
+        text = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+        assert "workflow_dispatch:" in text.split("jobs:", 1)[0]
     assert "actions: write" not in workflow.split("\n  ship:", 1)[1]
     assert "pull-requests: write" in release_job
     assert "id-token:" not in release_job
