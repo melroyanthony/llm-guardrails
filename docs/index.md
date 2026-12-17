@@ -24,4 +24,4 @@ Mail <<EMAIL_1>> about the notes.
 blocked False
 ```
 
-[Guards](guides/guards.md) · [What the checks leave out](guides/limits.md)
+[Guards](guides/guards.md) · [What the checks leave out](guides/limits.md) · [Eval](guides/eval.md) · [OWASP](guides/owasp.md)
