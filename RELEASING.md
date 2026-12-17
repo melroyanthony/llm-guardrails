@@ -76,9 +76,11 @@ exists and is not based on current `main`, the job deletes only
 
 That pull request is opened with `GITHUB_TOKEN`, so the `pull_request`
 event does not start CI. After `_ensure_pr`, the release job runs
-`gh workflow run ci.yml --ref release/vX.Y.Z`. `ci.yml` allows
+`gh workflow run` for `ci.yml`, `docs.yml`, `security.yml`, and `codeql.yml`
+with `--ref release/vX.Y.Z`. Each of those workflows allows
 `workflow_dispatch`. The checks on the release pull request come from that
-dispatch. The PyPI job is unchanged: it stays in this workflow, uses the
+dispatch. The Docs deploy job does not run for a `release/` ref. The PyPI
+job is unchanged: it stays in this workflow, uses the
 `pypi` environment, and runs from the push to `main` that merging the
 release pull request starts. There is no tag trigger.
 

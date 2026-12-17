@@ -25,6 +25,10 @@
 
 * perf(core): release the interpreter around each guard call and score a list in one call
 
+### CI
+
+* ci(release): run Docs, CodeQL, and Security on the release pull request
+
 ## [0.3.8](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.3.8) (2026-11-22)
 
 ### CI
