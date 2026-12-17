@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from opentelemetry import metrics, trace
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
@@ -10,6 +11,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 import llm_guardrails.telemetry as telemetry
+from llm_guardrails.guards import Guard, GuardContext, GuardResult, GuardStage
 from llm_guardrails.pipeline import GuardrailsPipeline
 
 PROMPT = "Mail secret-address@example.com about the notes."
@@ -75,11 +77,17 @@ def test_pipeline_runs_when_recording_is_forced_off():
 def _recorded_values(spans: InMemorySpanExporter, reader: InMemoryMetricReader) -> list[str]:
     values: list[str] = []
     for span in spans.get_finished_spans():
-        if not span.attributes:
-            continue
-        for key, value in span.attributes.items():
-            values.append(str(key))
-            values.append(str(value))
+        if span.attributes:
+            for key, value in span.attributes.items():
+                values.append(str(key))
+                values.append(str(value))
+        for event in span.events:
+            values.append(str(event.name))
+            if not event.attributes:
+                continue
+            for key, value in event.attributes.items():
+                values.append(str(key))
+                values.append(str(value))
     data = reader.get_metrics_data()
     assert data is not None
     for resource in data.resource_metrics:
@@ -122,3 +130,39 @@ def test_guard_spans_and_metrics_omit_the_prompt():
     blob = " ".join(_recorded_values(spans, reader))
     for secret in (PROMPT, ATTACK, REPLY, EMAIL, "reply-secret-77"):
         assert secret not in blob
+
+
+def test_a_raising_guard_does_not_record_exception_text():
+    spans, _reader = _providers()
+    spans.clear()
+
+    class RaisingGuard(Guard):
+        name = "raises"
+        stage = GuardStage.INPUT
+
+        def check(self, text: str, *, context: GuardContext) -> GuardResult:
+            raise ValueError(EMAIL)
+
+    pipeline = GuardrailsPipeline()
+    pipeline.register(RaisingGuard())
+    with pytest.raises(ValueError, match=EMAIL):
+        pipeline.pre_process(PROMPT)
+    finished = list(spans.get_finished_spans())
+    raising = next(span for span in finished if span.name == "guard raises")
+    assert raising.attributes is not None
+    assert raising.attributes["error.type"] == "ValueError"
+    for span in finished:
+        if span.attributes:
+            for key, value in span.attributes.items():
+                blob = f"{key} {value}"
+                assert EMAIL not in blob
+                assert PROMPT not in blob
+        for event in span.events:
+            assert EMAIL not in event.name
+            assert PROMPT not in event.name
+            if not event.attributes:
+                continue
+            for key, value in event.attributes.items():
+                blob = f"{key} {value}"
+                assert EMAIL not in blob
+                assert PROMPT not in blob

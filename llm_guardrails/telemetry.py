@@ -88,6 +88,8 @@ def observe_guard(name: str) -> Iterator[GuardObservation]:
         f"guard {name}",
         kind=span_kind.INTERNAL,
         attributes=attributes,
+        record_exception=False,
+        set_status_on_exception=False,
     ) as span:
         try:
             yield observation
