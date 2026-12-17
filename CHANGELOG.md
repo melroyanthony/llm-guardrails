@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.4.0](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.4.0) (2026-12-17)
+
 ### Bug Fixes
 
 * fix(api): do not close a finished stream source on the sync, plain, or async path (#80)
