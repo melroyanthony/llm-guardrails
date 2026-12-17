@@ -94,40 +94,37 @@ class OutputStreamEvent(BaseModel):
 
 @dataclass
 class GuardrailsPipeline:
-    """Configurable chain of Responsible-AI guardrails.
-
-    Parameters
-    ----------
-    pii_enabled : bool
-        Run PII redaction/restoration.
-    injection_enabled : bool
-        Run prompt-injection detection.
-    bias_enabled : bool
-        Run bias scoring on LLM output.
-    output_validation_enabled : bool
-        Run output validation on LLM output.
-    injection_threshold : float
-        Score threshold for blocking input.
-    validation_rules : ValidationRules | None
-        Rules passed to the :class:`OutputValidator`.
-    pii_allow_entities : list[str] | None
-        When set, only these PII labels are redacted.
-    pii_deny_entities : list[str] | None
-        PII labels that are never redacted.
-    """
+    """Chain the Responsible-AI guards for one call."""
 
     pii_enabled: bool = True
+    """Run PII redaction and restoration."""
+
     injection_enabled: bool = True
+    """Run prompt-injection detection."""
+
     bias_enabled: bool = True
+    """Run bias scoring on LLM output."""
+
     output_validation_enabled: bool = True
+    """Run output validation on LLM output."""
 
     injection_threshold: float = 0.5
+    """Score at or above which injection blocks input."""
+
     validation_rules: ValidationRules | None = None
+    """Rules passed to the output validator."""
+
     pii_allow_entities: list[str] | None = None
+    """When set, only these PII labels are redacted."""
+
     pii_deny_entities: list[str] | None = None
+    """PII labels that are never redacted."""
+
     registry: GuardRegistry | None = None
+    """Guards for this pipeline. Built-ins are used when this is omitted."""
 
     def __post_init__(self) -> None:
+        """Use the built-in guards when no registry was passed."""
         if self.registry is None:
             self.registry = GuardRegistry.builtins(
                 pii_allow_entities=self.pii_allow_entities,
@@ -220,6 +217,14 @@ class GuardrailsPipeline:
         blocks or the caller closes this generator. A stream that runs to the
         end leaves the source open. ``stream_output_async`` uses the same
         rule for a plain iterator and for an async iterator.
+
+        Cancelling the consumer while a plain-iterator ``next()`` is still
+        running on the worker thread gives ``CancelledError``, not
+        ``GeneratorExit``. The source is not closed, and that ``next()`` runs
+        until it returns. With a sync-generator source, a later ``close()``
+        can raise "generator already executing". If a guard raises
+        mid-stream, the source is left open. Both follow from closing the
+        source only on a block or a consumer close.
         """
         parts: list[str] = []
         iterator = iter(chunks)
@@ -249,6 +254,14 @@ class GuardrailsPipeline:
         loop. The sync stream, this plain-iterator path, and an async source
         all close the source only when a guard blocks or the caller closes
         this generator. A stream that runs to the end leaves the source open.
+
+        Cancelling the consumer while a plain-iterator ``next()`` is still
+        running on the worker thread gives ``CancelledError``, not
+        ``GeneratorExit``. The source is not closed, and that ``next()`` runs
+        until it returns. With a sync-generator source, a later ``close()``
+        can raise "generator already executing". If a guard raises
+        mid-stream, the source is left open. Both follow from closing the
+        source only on a block or a consumer close.
         """
         parts: list[str] = []
         if _is_async_iterable(chunks):

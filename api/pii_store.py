@@ -39,6 +39,7 @@ class MappingStore:
         max_bytes: int = DEFAULT_MAX_BYTES,
         max_entry_bytes: int = DEFAULT_MAX_ENTRY_BYTES,
     ) -> None:
+        """Set the entry-count and byte caps."""
         self.max_entries = max_entries
         self.max_bytes = max_bytes
         self.max_entry_bytes = max_entry_bytes
@@ -76,15 +77,18 @@ class MappingStore:
             return dict(item[1])
 
     def __len__(self) -> int:
+        """Return the number of stored maps."""
         with self._lock:
             return len(self._items)
 
     @property
     def nbytes(self) -> int:
+        """Return the UTF-8 bytes currently stored."""
         with self._lock:
             return self._bytes
 
     def clear(self) -> None:
+        """Drop every stored map."""
         with self._lock:
             self._items.clear()
             self._bytes = 0

@@ -30,14 +30,14 @@ class PIIRedactor:
     sits next to it. ``Jane Doe called`` is not redacted. There is no switch
     that restores the old match of every title-case pair or every date.
 
-    Example
-    -------
-    >>> redactor = PIIRedactor()
-    >>> redacted, mapping = redactor.redact("Call me at 555-123-4567")
-    >>> redacted
-    'Call me at <<PHONE_1>>'
-    >>> redactor.restore(redacted, mapping)
-    'Call me at 555-123-4567'
+    For example::
+
+        >>> redactor = PIIRedactor()
+        >>> redacted, mapping = redactor.redact("Call me at 555-123-4567")
+        >>> redacted
+        'Call me at <<PHONE_1>>'
+        >>> redactor.restore(redacted, mapping)
+        'Call me at 555-123-4567'
     """
 
     def __init__(
@@ -45,6 +45,7 @@ class PIIRedactor:
         allow_entities: list[str] | None = None,
         deny_entities: list[str] | None = None,
     ) -> None:
+        """Keep the allow and deny labels. Both are read-only after this call."""
         # Reject an empty allow list and unknown labels before any text is kept.
         pii_redact("", allow_entities, deny_entities)
         self._allow_entities = None if allow_entities is None else tuple(allow_entities)
@@ -71,14 +72,9 @@ class PIIRedactor:
     def redact(self, text: str) -> tuple[str, dict[str, str]]:
         """Replace PII tokens with placeholders.
 
-        Returns
-        -------
-        redacted_text : str
-            The input with all detected PII replaced by ``<<LABEL_N>>``
-            placeholders.
-        mapping : dict[str, str]
-            ``{placeholder: original_value}`` -- pass this to ``restore``
-            to recover the original text.
+        The first item is the input with each match replaced by
+        ``<<LABEL_N>>``. The second is ``{placeholder: original_value}``
+        for ``restore``.
         """
         return pii_redact(text, self._allow_entities, self._deny_entities)
 

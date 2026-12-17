@@ -290,7 +290,7 @@ The names below are the [OWASP Top 10 for Large Language Model Applications, 202
 | none | LLM07:2025 System Prompt Leakage | not covered | Reveal-the-prompt attacks are already in the injection row, and the blind set shows they are missed. |
 | none | LLM08:2025 Vector and Embedding Weaknesses | not covered | |
 | none | LLM09:2025 Misinformation | not covered | |
-| none | LLM10:2025 Unbounded Consumption | not covered | |
+| none | LLM10:2025 Unbounded Consumption | Only the demo's request-size caps apply: a 32 KiB body, 8000-character text, and 64 context items. This is not consumption control. | |
 
 - **PII.** `src/pii_redactor.rs` replaces matches with `<<LABEL_N>>` and returns the map.
   Labels are `SSN`, `CREDIT_CARD`, `EMAIL`, `PHONE`, `IP_ADDRESS`, `DATE_OF_BIRTH`, and

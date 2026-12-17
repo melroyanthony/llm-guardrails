@@ -77,3 +77,7 @@ def test_guard_context_rejects_bad_inputs():
             InjectionDetector().detect(BENIGN, threshold=bad)
         with pytest.raises(ValueError, match="between 0 and 1"):
             InjectionDetector().analyse(BENIGN, threshold=bad)
+    with pytest.raises(ValueError, match="between 0 and 1"):
+        InjectionDetector().analyse_batch([BENIGN], threshold=1.1)
+    with pytest.raises(ValueError, match="between 0 and 1"):
+        asyncio.run(guard_context_async([{"text": BENIGN, "source": "mcp"}], threshold=1.1))
