@@ -1,5 +1,11 @@
 """End-to-end tests for the GuardrailsPipeline."""
 
+import math
+
+import pytest
+from pydantic import ValidationError
+
+from llm_guardrails.guards import GuardContext
 from llm_guardrails.pipeline import GuardrailsPipeline
 
 
@@ -92,3 +98,17 @@ class TestDisabledGuards:
 
         assert result.blocked is False
         assert result.injection.score == 0.0
+
+
+class TestInjectionThreshold:
+    def test_bad_values_fail_at_construction(self):
+        for bad in (True, "high"):
+            with pytest.raises(TypeError):
+                GuardrailsPipeline(injection_threshold=bad)
+        for bad in (1.1, math.nan):
+            with pytest.raises(ValueError):
+                GuardrailsPipeline(injection_threshold=bad)
+
+    def test_guard_context_rejects_nan(self):
+        with pytest.raises(ValidationError):
+            GuardContext(injection_threshold=float("nan"))
