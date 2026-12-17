@@ -1,0 +1,37 @@
+# Reference
+
+The public import is `llm_guardrails`. These are the entry points. Behaviour that the guards leave out is on [Limits](guides/limits.md). The labelled set is on [Eval](guides/eval.md).
+
+## Pipeline
+
+`GuardrailsPipeline` runs the registry.
+
+| Method | What it returns |
+| --- | --- |
+| `pre_process(text)` | `PreProcessResult`: sanitised text, the placeholder map, the injection result, and `blocked` |
+| `post_process(text, pii_mapping=None)` | `PostProcessResult`: restored text, validation, and bias |
+| `stream_output(chunks)` | One `OutputStreamEvent` per chunk. `text` is the concatenation so far. `pii_restore` does not run |
+| `pre_process_async`, `post_process_async`, `stream_output_async` | The same results. The async methods run the sync work with `asyncio.to_thread` |
+
+`injection_threshold` is checked at construction. Outside 0 to 1, including NaN, is `ValueError`. A bool or a non-number is `TypeError`.
+
+## Context
+
+`guard_context(items, threshold=0.5)` scores each `document`, `tool`, or `mcp` item with the injection detector. `guard_context_async` matches it. An unknown source, an empty text, an unknown key, or a threshold outside 0 to 1 is rejected before any score is returned.
+
+`GuardContext` is the object a `Guard.check` receives. Its `injection_threshold` is a strict float from 0 to 1, so a bool, NaN, or an out-of-range value is a validation error.
+
+## Detectors
+
+| Class | Call |
+| --- | --- |
+| `PIIRedactor` | `redact` returns `(text, mapping)`. `restore` puts the originals back |
+| `InjectionDetector` | `score`, `detect`, and `analyse`. A per-call `threshold` uses the same 0 to 1 check |
+| `BiasScorer` | `score` returns a score and flags |
+| `OutputValidator` | `validate(text, rules)` checks max length, a top-level JSON `type` and `required`, and keywords |
+
+Each of those calls has an `_async` variant and a `_batch` variant.
+
+## Registry
+
+`GuardRegistry.builtins()` registers `pii`, `injection`, `output_validation`, `bias`, and `pii_restore`. `pipeline.register` adds a `Guard`. `check(text, context=...)` returns a `GuardResult`. A result with `blocks` true and `passed` false stops the rest of that stage.
