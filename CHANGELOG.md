@@ -14,6 +14,7 @@
 
 ### Features
 
+* feat(eval): report async p50 and p99 beside the sync pipeline latency
 * feat(injection): scan documents, tool results, and MCP output with guard_context
 * docs: map guards to the OWASP Top 10 for LLM Applications (2025)
 * feat(api): add async guard calls and stream output checks off the event loop

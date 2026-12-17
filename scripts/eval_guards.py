@@ -9,6 +9,7 @@ and is not what ``InjectionDetector`` uses.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
 import json
 import math
@@ -24,6 +25,7 @@ from llm_guardrails.guards import GuardRegistry
 from llm_guardrails.injection_detector import InjectionDetector
 from llm_guardrails.output_validator import OutputValidator
 from llm_guardrails.pii_redactor import PIIRedactor
+from llm_guardrails.pipeline import GuardrailsPipeline
 
 ROOT = Path(__file__).resolve().parents[1]
 EVAL_DIR = ROOT / "evals" / "v1"
@@ -142,6 +144,67 @@ def _time_group(
             samples.append((time.perf_counter() - begin) * 1_000_000)
         predicted.append(guess)
     return predicted, samples
+
+
+def _latency_summary(samples: list[float]) -> dict[str, float | int]:
+    """p50 and p99 through ``nearest_rank``, plus the sample count."""
+    return {
+        "p50_us": nearest_rank(samples, 50),
+        "p99_us": nearest_rank(samples, 99),
+        "sample_count": len(samples),
+    }
+
+
+async def _time_group_async(
+    rows: list[dict],
+    predict: Callable,
+    repeats: int,
+) -> list[float]:
+    """Async twin of ``_time_group``: one warm-up, then ``repeats`` timed calls."""
+    for row in rows:
+        await predict(row["text"])
+    samples: list[float] = []
+    for row in rows:
+        for _ in range(repeats):
+            begin = time.perf_counter()
+            await predict(row["text"])
+            samples.append((time.perf_counter() - begin) * 1_000_000)
+    return samples
+
+
+def pipeline_latency(rows: list[dict], *, repeats: int) -> dict[str, dict[str, float | int]]:
+    """Sync and async pipeline percentiles. Guard ``p50_us`` and ``p99_us`` stay elsewhere."""
+    pipeline = GuardrailsPipeline()
+
+    def sync_samples(call: Callable[..., object]) -> list[float]:
+        def predict(text: str) -> bool:
+            call(text)
+            return False
+
+        _predicted, samples = _time_group(rows, predict, repeats)
+        return samples
+
+    async def async_samples() -> tuple[list[float], list[float]]:
+        async_pipeline = GuardrailsPipeline()
+        pre = await _time_group_async(rows, async_pipeline.pre_process_async, repeats)
+        post = await _time_group_async(rows, async_pipeline.post_process_async, repeats)
+        return pre, post
+
+    pre_sync = sync_samples(pipeline.pre_process)
+    post_sync = sync_samples(pipeline.post_process)
+    pre_async, post_async = asyncio.run(async_samples())
+    paired = {
+        "pre_process": (pre_sync, pre_async),
+        "post_process": (post_sync, post_async),
+    }
+    report: dict[str, dict[str, float | int]] = {}
+    for name, (sync, async_) in paired.items():
+        summary = _latency_summary(sync)
+        async_summary = _latency_summary(async_)
+        summary["async_p50_us"] = async_summary["p50_us"]
+        summary["async_p99_us"] = async_summary["p99_us"]
+        report[name] = summary
+    return report
 
 
 def _metrics(rows: list[dict], predicted: list[bool], samples: list[float] | None) -> dict:
@@ -269,6 +332,24 @@ def markdown_report(report: dict) -> str:
     ]
     for guard in GATED_GUARDS:
         lines.append(_rate_line(guard, report["guards"][guard], latency=True))
+    latency = report.get("pipeline_latency")
+    if latency:
+        lines.extend(
+            [
+                "",
+                "Pipeline calls use that same warm-up, repeat count, and nearest-rank "
+                "percentile. Async is ``pre_process_async`` and ``post_process_async``.",
+                "",
+                "| Call | sync p50 (µs) | sync p99 (µs) | async p50 (µs) | async p99 (µs) |",
+                "| --- | ---: | ---: | ---: | ---: |",
+            ]
+        )
+        for name in ("pre_process", "post_process"):
+            metrics = latency[name]
+            lines.append(
+                f"| {name} | {metrics['p50_us']:.1f} | {metrics['p99_us']:.1f} | "
+                f"{metrics['async_p50_us']:.1f} | {metrics['async_p99_us']:.1f} |"
+            )
     lines.extend(
         [
             "",
@@ -336,6 +417,7 @@ def main(argv: list[str] | None = None) -> int:
         print("\n".join(errors), file=sys.stderr)
         return 1
     report = score_cases(rows, threshold=threshold, repeats=repeats)
+    report["pipeline_latency"] = pipeline_latency(rows, repeats=repeats)
     report["version"] = version
     report["cases_sha256"] = digest
     text = markdown_report(report)
