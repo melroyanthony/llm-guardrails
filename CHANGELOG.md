@@ -14,7 +14,7 @@
 
 ### Features
 
-* feat(telemetry): record an OpenTelemetry span and duration for each guard call
+* feat(telemetry): record an OpenTelemetry span, a duration histogram, and the `llm_guardrails.guard.blocks` counter for each guard call when the optional `otel` extra is installed
 * feat(eval): report async p50 and p99 beside the sync pipeline latency
 * feat(injection): scan documents, tool results, and MCP output with guard_context
 * docs: map guards to the OWASP Top 10 for LLM Applications (2025)

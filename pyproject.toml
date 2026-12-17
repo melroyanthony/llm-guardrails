@@ -36,14 +36,14 @@ api = [
     "uvicorn[standard]>=0.54.0,<1.0",
 ]
 otel = [
-    "opentelemetry-api>=1.46.1",
+    "opentelemetry-api>=1.46.2",
 ]
 
 [dependency-groups]
 dev = [
     "httpx>=0.27,<1",
     "mypy>=2.4.1,<3",
-    "opentelemetry-sdk>=1.46.1",
+    "opentelemetry-sdk>=1.46.2",
     "pytest>=9.0.3,<10",
     "ruff>=0.4,<1.0",
 ]

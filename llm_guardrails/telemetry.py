@@ -14,10 +14,12 @@ from __future__ import annotations
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from functools import cache
 from typing import Any
 
 # Tests set this false to prove the no-op path without uninstalling the API.
 _API = True
+_instruments: tuple[Any, Any, Any, Any, Any, Any] | None = None
 
 
 class GuardObservation:
@@ -28,6 +30,7 @@ class GuardObservation:
         self.blocked = False
 
 
+@cache
 def _otel() -> tuple[Any, Any, Any, Any, Any] | None:
     try:
         from opentelemetry import metrics, trace
@@ -42,27 +45,44 @@ def api_installed() -> bool:
     return _otel() is not None
 
 
+def _tools() -> tuple[Any, Any, Any, Any, Any, Any] | None:
+    """Tracer, histogram, counter, and span helpers. Built once."""
+    global _instruments
+    if _instruments is not None:
+        return _instruments
+    loaded = _otel()
+    if loaded is None:
+        return None
+    metrics, trace, span_kind, status_cls, status_code = loaded
+    meter = metrics.get_meter("llm_guardrails")
+    _instruments = (
+        trace.get_tracer("llm_guardrails"),
+        meter.create_histogram(
+            "llm_guardrails.guard.duration",
+            unit="s",
+            description="Time spent in one guard call.",
+        ),
+        meter.create_counter(
+            "llm_guardrails.guard.blocks",
+            description="Guard calls that blocked.",
+        ),
+        span_kind,
+        status_cls,
+        status_code,
+    )
+    return _instruments
+
+
 @contextmanager
 def observe_guard(name: str) -> Iterator[GuardObservation]:
     """Time one guard call. A missing API or provider does not raise."""
     observation = GuardObservation()
-    loaded = _otel() if _API else None
-    if loaded is None:
+    tools = _tools() if _API else None
+    if tools is None:
         yield observation
         return
-    metrics, trace, span_kind, status_cls, status_code = loaded
+    tracer, duration, blocks, span_kind, status_cls, status_code = tools
     attributes = {"gen_ai.operation.name": name}
-    tracer = trace.get_tracer("llm_guardrails")
-    meter = metrics.get_meter("llm_guardrails")
-    duration = meter.create_histogram(
-        "llm_guardrails.guard.duration",
-        unit="s",
-        description="Time spent in one guard call.",
-    )
-    blocks = meter.create_counter(
-        "llm_guardrails.guard.blocks",
-        description="Guard calls that blocked.",
-    )
     started = time.perf_counter()
     with tracer.start_as_current_span(
         f"guard {name}",
