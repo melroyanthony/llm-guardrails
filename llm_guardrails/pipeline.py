@@ -39,6 +39,7 @@ from llm_guardrails.guards import (
 )
 from llm_guardrails.injection_detector import InjectionResult, _require_threshold
 from llm_guardrails.output_validator import ValidationResult, ValidationRules
+from llm_guardrails.telemetry import observe_guard
 
 # ---------------------------------------------------------------------------
 # Result containers
@@ -342,7 +343,9 @@ class GuardrailsPipeline:
                 continue
             if not self._guard_enabled(guard.name):
                 continue
-            result = guard.check(current, context=context)
+            with observe_guard(guard.name) as observation:
+                result = guard.check(current, context=context)
+                observation.blocked = bool(result.blocks and not result.passed)
             results.append(result)
             current = result.text
             if result.blocks and not result.passed:
