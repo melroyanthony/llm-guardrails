@@ -37,7 +37,7 @@ from llm_guardrails.guards import (
     empty_injection,
     empty_validation,
 )
-from llm_guardrails.injection_detector import InjectionResult
+from llm_guardrails.injection_detector import InjectionResult, _require_threshold
 from llm_guardrails.output_validator import ValidationResult, ValidationRules
 
 # ---------------------------------------------------------------------------
@@ -124,7 +124,8 @@ class GuardrailsPipeline:
     """Guards for this pipeline. Built-ins are used when this is omitted."""
 
     def __post_init__(self) -> None:
-        """Use the built-in guards when no registry was passed."""
+        """Reject a bad injection threshold, then fill a missing registry."""
+        self.injection_threshold = _require_threshold(self.injection_threshold)
         if self.registry is None:
             self.registry = GuardRegistry.builtins(
                 pii_allow_entities=self.pii_allow_entities,

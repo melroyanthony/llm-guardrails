@@ -32,7 +32,7 @@ class GuardContext(BaseModel):
     model_config = {"arbitrary_types_allowed": True}
 
     pii_mapping: dict[str, str] = Field(default_factory=dict)
-    injection_threshold: float = 0.5
+    injection_threshold: float = Field(0.5, ge=0, le=1, strict=True)
     validation_rules: ValidationRules | None = None
 
 
