@@ -11,7 +11,7 @@
 
 * feat(injection): scan documents, tool results, and MCP output with guard_context
 * docs: map guards to the OWASP Top 10 for LLM Applications (2025)
-* fix(api): cap guard_context requests and reject an out-of-range threshold
+* fix(api): cap guard_context requests and reject an out-of-range or boolean threshold
 * feat(api): add async guard calls and stream output checks off the event loop
 
 ### Performance

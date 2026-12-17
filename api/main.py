@@ -25,9 +25,10 @@ import math
 from importlib.metadata import PackageNotFoundError, version
 
 from fastapi import FastAPI, HTTPException
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from api.body_limit import LimitRequestBody
 from api.pii_store import (
@@ -108,7 +109,10 @@ def _json_safe(value: object) -> object:
 
 @app.exception_handler(RequestValidationError)
 async def validation_errors_are_json(request: object, exc: RequestValidationError) -> JSONResponse:
-    return JSONResponse(status_code=422, content={"detail": _json_safe(exc.errors())})
+    # Encode first: a validator's ctx holds the exception object. Then scrub
+    # non-finite floats, which the encoder leaves in place.
+    detail = _json_safe(jsonable_encoder(exc.errors()))
+    return JSONResponse(status_code=422, content={"detail": detail})
 
 
 class _RequestModel(BaseModel):
@@ -183,14 +187,8 @@ class ContextItemIn(ContextItem):
 
 class ContextGuardRequest(_RequestModel):
     items: list[ContextItemIn] = Field(max_length=MAX_CONTEXT_ITEMS)
-    threshold: float = Field(0.5, ge=0.0, le=1.0)
-
-    @field_validator("threshold")
-    @classmethod
-    def threshold_is_finite(cls, value: float) -> float:
-        if isinstance(value, bool) or not math.isfinite(value):
-            raise ValueError("threshold must be a finite number from 0 to 1")
-        return value
+    # strict so JSON true is not coerced to 1.0. ge/le reject NaN and infinities.
+    threshold: float = Field(0.5, ge=0.0, le=1.0, strict=True)
 
 
 class HealthResponse(BaseModel):

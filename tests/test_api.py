@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import BaseModel, field_validator
 
 import api.main as main
 from api.main import MAX_BODY_BYTES, MAX_CONTEXT_ITEMS, MAX_TEXT_LENGTH
@@ -509,9 +510,53 @@ def test_context_route_caps_and_threshold_are_pydantic_422(client: TestClient):
     assert nan.status_code == 422
     assert isinstance(nan.json()["detail"], list)
 
+    boolean = client.post(
+        "/guard/context",
+        json={"items": [{"text": "ok", "source": "tool"}], "threshold": True},
+    )
+    assert boolean.status_code == 422
+    assert isinstance(boolean.json()["detail"], list)
+    number = client.post(
+        "/guard/context",
+        json={"items": [{"text": "ok", "source": "tool"}], "threshold": 0.5},
+    )
+    assert number.status_code == 200
+
     schema = client.get("/openapi.json").json()
     source = schema["components"]["schemas"]["ContextItemIn"]["properties"]["source"]
     encoded = str(source)
     assert "document" in encoded
     assert "tool" in encoded
     assert "mcp" in encoded
+
+
+class _Probe(BaseModel):
+    """Test-only model. No production route raises from a field validator."""
+
+    text: str
+
+    @field_validator("text")
+    @classmethod
+    def reject(cls, value: str) -> str:
+        raise ValueError("probe")
+
+
+def _validator_error(body: _Probe) -> dict[str, str]:
+    return {"text": body.text}
+
+
+def test_validator_raised_error_is_still_a_422_list(client: TestClient):
+    path = "/_test/validator-error"
+    main.app.post(path)(_validator_error)
+    try:
+        response = client.post(path, json={"text": "x"})
+    finally:
+        main.app.router.routes[:] = [
+            route for route in main.app.router.routes if getattr(route, "path", None) != path
+        ]
+        main.app.openapi_schema = None
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert isinstance(detail, list)
+    assert detail[0]["type"] == "value_error"
+    assert "probe" in detail[0]["msg"]
