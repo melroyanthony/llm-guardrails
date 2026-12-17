@@ -4,7 +4,7 @@
 
 ### Breaking changes
 
-* An injection threshold outside `[0, 1]`, including NaN or a bool, raises `ValueError` from `InjectionDetector`, `detect`, `analyse`, `analyse_batch`, and `guard_context`.
+* An injection threshold outside `[0, 1]`, including NaN, raises `ValueError`; a bool or non-number raises `TypeError`. This applies to `InjectionDetector`, its per-call `detect`/`analyse`/`analyse_batch` (and async variants), and `guard_context` (and `guard_context_async`).
 
 ### Bug Fixes
 
