@@ -30,7 +30,7 @@ The public import is `llm_guardrails`. These are the entry points. Behaviour tha
 | `BiasScorer` | `score` returns a score and flags |
 | `OutputValidator` | `validate(text, rules)` checks max length, a top-level JSON `type` and `required`, and keywords |
 
-Each of those calls has an `_async` variant and a `_batch` variant.
+Each call has an `_async` variant, and all but `detect` have `_batch`.
 
 ## Registry
 

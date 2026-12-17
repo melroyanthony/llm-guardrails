@@ -14,6 +14,7 @@
 
 ### Features
 
+* feat(telemetry): record an OpenTelemetry span, a duration histogram, and the `llm_guardrails.guard.blocks` counter for each guard call when the optional `otel` extra is installed
 * docs: add eval, OWASP, and API pages to the GitHub Pages site
 * feat(eval): report async p50 and p99 beside the sync pipeline latency
 * feat(injection): scan documents, tool results, and MCP output with guard_context

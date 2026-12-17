@@ -175,6 +175,10 @@ demo reads that file.
 The demo does not call an LLM. `POST /guard/full` uses `simulated_llm_response` when you
 send one, and otherwise echoes a stub that quotes the sanitised prompt.
 
+### Telemetry
+
+`pip install 'ferroguard[otel]'` installs `opentelemetry-api`. Each guard call the pipeline makes then opens one span named `guard <name>` and records `llm_guardrails.guard.duration` (seconds) plus `llm_guardrails.guard.blocks` when the guard blocks. The span attribute `gen_ai.operation.name` is the guard's registry name, because none of the well-known GenAI operation names describe a local check. `error.type` is set only when the check raises. Prompt text, reply text, and placeholder maps are not attributes. Without the extra, or without an SDK provider, recording does nothing.
+
 ### Demo API
 
 FastAPI builds the document from the route functions.
