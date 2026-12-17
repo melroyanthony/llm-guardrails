@@ -218,13 +218,8 @@ class GuardrailsPipeline:
         end leaves the source open. ``stream_output_async`` uses the same
         rule for a plain iterator and for an async iterator.
 
-        Cancelling the consumer while a plain-iterator ``next()`` is still
-        running on the worker thread gives ``CancelledError``, not
-        ``GeneratorExit``. The source is not closed, and that ``next()`` runs
-        until it returns. With a sync-generator source, a later ``close()``
-        can raise "generator already executing". If a guard raises
-        mid-stream, the source is left open. Both follow from closing the
-        source only on a block or a consumer close.
+        If a guard raises mid-stream, the source is left open. That follows
+        from closing the source only on a block or a consumer close.
         """
         parts: list[str] = []
         iterator = iter(chunks)
