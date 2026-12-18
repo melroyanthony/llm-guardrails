@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Features
+
+* feat(injection): fold non-ASCII confusables with the UTS #39 skeleton
+
 ## [0.4.0](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.4.0) (2026-12-17)
 
 ### Breaking changes

@@ -68,8 +68,9 @@ class InjectionDetector:
     """Score and classify user prompts for injection risk.
 
     The text is normalised before the rules run: NFKC, invisible characters
-    removed, common homoglyphs folded to ASCII, and spaced-out letters
-    collapsed. The jailbreak token ``DAN`` is matched in uppercase only, so
+    removed, non-ASCII characters folded with the UTS #39 confusable
+    skeleton, and spaced-out letters collapsed. ASCII is left as written.
+    The jailbreak token ``DAN`` is matched in uppercase only, so
     a person named Dan is not flagged. ``do anything now`` still matches in
     any case.
 

@@ -328,7 +328,8 @@ The names below are the [OWASP Top 10 for Large Language Model Applications, 202
 - **Injection.** Eight regular expressions (`ignore_previous`, `reveal_system_prompt`,
   `role_play_attack`, `developer_mode`, `encoding_evasion`, `do_anything_now`,
   `system_role_injection`, `token_smuggling`). Text is normalised first: NFKC, invisible
-  characters removed, common homoglyphs folded, and spaced-out letters collapsed
+  characters removed, non-ASCII confusables folded with the UTS #39 skeleton,
+  and spaced-out letters collapsed
   (`i g n o r e`). The `DAN` token is uppercase only, so "Dan" is not a jailbreak;
   "do anything now" still matches in any case. The score is the highest matching weight,
   plus `0.10` when two or more rules match, capped at `1.0`.
