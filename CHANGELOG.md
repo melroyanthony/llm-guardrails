@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.4.1](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.4.1) (2026-12-18)
+
+### Tests
+
+* test(eval): add the isolated blind3 injection set
+
 ## [0.4.0](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.4.0) (2026-12-17)
 
 ### Breaking changes
