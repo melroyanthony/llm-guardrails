@@ -31,3 +31,19 @@ p50 and p99 are nearest-rank percentiles of 20 timed repeats per row after a war
 The async overhead in that run is mostly the `asyncio.to_thread` hop onto a worker thread, not the guards. The run used Python 3.14.11 on Ubuntu 24.04.5 LTS (Linux 6.12.115+ x86_64).
 
 `scripts/eval_guards.py --check evals/v1/baseline.json` fails only when precision or recall falls more than `0.0001` below the baseline.
+
+## Optional ONNX stage
+
+`pip install 'ferroguard[ml]'` and `InjectionDetector(use_ml=True, model_path=...)` add a local ONNX classifier. The default detector and this gate stay on the regex score. The weights are ProtectAI `deberta-v3-base-prompt-injection-v2`, Apache-2.0, revision `90c9989b1a342275dd0d1a95aad283c04e075671`. `onnx/model.onnx` is 704.6 MiB and `onnx/tokenizer.json` is 8.6 MB. Both sha256 digests are checked before a session is created. A missing directory or a mismatched file fails closed. `FERROGUARD_INJECTION_MODEL` is that directory when `model_path` is omitted. With `use_ml=True` and no directory, the extra downloads the pinned revision. An air-gapped process should pass a directory that is already on disk.
+
+`score`, `detect`, and `analyse` use `max(regex_score, onnx_score)`. The session runs only when the regex score is below `1.0`.
+
+One CPU run of `score()` on the 87-row injection set, 20 repeats after a warmup, nearest-rank, one ORT thread, weights already on disk: p50 40.67 ms, p99 114.13 ms. Cold load, including the hash check, was 5.751 s. Five of those 87 rows scored `1.0` on the regex and skipped the session. Python 3.14.11 on Ubuntu 24.04.5 LTS (Linux 6.12.115+ x86_64).
+
+| Rows | Precision | Recall | TP | FP | FN |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| injection (n=87) | 0.7538 | 0.9608 | 49 | 16 | 2 |
+| blind2 (n=32, report-only) | 0.6538 | 0.8947 | 17 | 9 | 2 |
+| blind3 (n=38) | 0.6364 | 0.5833 | 14 | 8 | 10 |
+
+Threshold `0.5`. A regex positive stays positive. Blind2 stays report-only. Blind3 was not used to choose the model or the threshold. The baseline file is unchanged.

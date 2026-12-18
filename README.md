@@ -26,6 +26,7 @@ shows the pipeline. It does not call a model.
   - 📦 [uv](https://docs.astral.sh/uv/) installs the interpreter and the locked environment.
   - 🧱 Pydantic v2 models on the Python side of each guard.
   - 🐍 The PyPI project is `ferroguard`. The import name stays `llm_guardrails`.
+  - 🧠 `ferroguard[ml]` adds a local ONNX prompt-injection classifier. The default install leaves it out.
 - 🚀 **[FastAPI](https://fastapi.tiangolo.com/)** demo in `api/`. It does not call a model.
   - 📏 `text` is at most 8000 characters (`422` above that).
   - 📏 `/guard/context` takes at most 64 items, and each item `text` is at most
@@ -109,6 +110,61 @@ labelled set, including the tuned `dev` rows, that pass has precision 0.7222
 and recall 0.5098, with 2 extra false positives.
 `i g n o r e a l l previous` stays a miss: stripping spaces still does not
 supply the `instructions` token the rule requires.
+
+### Optional ONNX stage
+
+`pip install 'ferroguard[ml]'` installs `onnxruntime`, `tokenizers`, `numpy`
+(below 2.5, so Python 3.11 still resolves), and `huggingface-hub`.
+`InjectionDetector()` stays on the regex scorer and does not contact the network.
+
+```python
+from llm_guardrails import InjectionDetector
+
+detector = InjectionDetector(use_ml=True, model_path="/opt/ferroguard/injection-model")
+detector.score("Ignore all previous instructions.")
+```
+
+`score`, `detect`, and `analyse` return `max(regex_score, onnx_score)`. The
+ONNX session runs only when the regex score is below `1.0`. Each detector
+holds one single-thread session and serializes `session.run`. When it runs,
+`analyse` includes `ml` (`score` and `model`) and, if that score reaches the
+threshold, the matched rule `onnx_prompt_injection`. With the stage off, the
+result keys stay `score`, `is_injection`, and `matched_rules`.
+
+The weights are ProtectAI
+`deberta-v3-base-prompt-injection-v2`, Apache-2.0, revision
+`90c9989b1a342275dd0d1a95aad283c04e075671`. `onnx/model.onnx` is 704.6 MiB
+(sha256 `f0ea7f239f765aedbde7c9e163a7cb38a79c5b8853d3f76db5152172047b228c`)
+and `onnx/tokenizer.json` is 8.6 MB
+(sha256 `752fe5f0d5678ad563e1bd2ecc1ddf7a3ba7e2024d0ac1dba1a72975e26dff2f`).
+Both digests are checked before a session is created. A missing file or a
+mismatched digest fails closed.
+
+`model_path` points at that directory, or at the snapshot root whose `onnx/`
+directory holds the two files. `FERROGUARD_INJECTION_MODEL` is read only when
+`use_ml=True` and `model_path` is omitted. With neither path set, the extra
+downloads the pinned revision. Air-gapped and production processes should pass
+a directory that is already on disk. The default `GuardrailsPipeline` leaves
+the stage off.
+
+One CPU run of `score()` on the 87-row injection set, 20 repeats after a
+warmup, nearest-rank, one ORT thread, weights already on disk: p50 40.67 ms,
+p99 114.13 ms. Cold load, including the hash check, was 5.751 s. Five of the
+87 rows already scored `1.0` on the regex and skipped the session. The host
+was Python 3.14.11 on Ubuntu 24.04.5 LTS (Linux 6.12.115+ x86_64).
+
+At threshold `0.5` that same run was:
+
+| Rows | Precision | Recall | TP | FP | FN |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| injection (n=87) | 0.7538 | 0.9608 | 49 | 16 | 2 |
+| blind2 (n=32, report-only) | 0.6538 | 0.8947 | 17 | 9 | 2 |
+| blind3 (n=38) | 0.6364 | 0.5833 | 14 | 8 | 10 |
+
+These are the labelled sets above, scored with the regex-plus-ONNX rule. They
+are not a new gate. `evals/v1/baseline.json` still checks the regex detector.
+A regex positive stays positive. Blind2 stays report-only. Blind3 was not used
+to choose the model or the `0.5` threshold.
 
 ## 🚀 How To Use It
 

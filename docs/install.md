@@ -13,6 +13,14 @@ from llm_guardrails import GuardrailsPipeline
 
 `import ferroguard` does not load the library. Wheels are abi3 for Python 3.11 and newer, so one wheel covers 3.11 through 3.14.
 
+The optional injection classifier:
+
+```bash
+pip install 'ferroguard[ml]'
+```
+
+`InjectionDetector(use_ml=True, model_path=...)` reads a local directory of the pinned ProtectAI ONNX weights (Apache-2.0, `onnx/model.onnx` is 704.6 MiB). The wheel does not contain those weights. [Eval](guides/eval.md) records the revision, the latency, and the held-out rates. `InjectionDetector()` stays on the regex scorer.
+
 ```python
 --8<-- "examples/quickstart.py"
 ```
