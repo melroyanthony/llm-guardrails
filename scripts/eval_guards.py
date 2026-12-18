@@ -42,6 +42,11 @@ ALLOWED_PROVENANCE = frozenset(
 )
 
 
+def _is_blind3(row: dict) -> bool:
+    """Held-out rows scored beside blind2, not inside it."""
+    return str(row.get("id", "")).startswith("inj-blind3-")
+
+
 def load_manifest() -> dict:
     return json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
 
@@ -247,22 +252,39 @@ def score_cases(rows: list[dict], *, threshold: float, repeats: int) -> dict:
         if not group or predict is None:
             report["unlabelled_guards"].append(name)
             continue
-        predicted, samples = _time_group(group, predict, repeats)
-        for row, guess in zip(group, predicted, strict=True):
-            predicted_by_id[row["id"]] = guess
-        report["guards"][name] = _metrics(group, predicted, samples)
+        # blind3 stays out of the gated rates, the blind2 slice, and the
+        # whitespace-stripped pass so those numbers stay the pre-blind3 set.
+        scored = [row for row in group if not _is_blind3(row)]
+        held = [row for row in group if _is_blind3(row)]
+        if not scored:
+            report["unlabelled_guards"].append(name)
+        else:
+            predicted, samples = _time_group(scored, predict, repeats)
+            for row, guess in zip(scored, predicted, strict=True):
+                predicted_by_id[row["id"]] = guess
+            report["guards"][name] = _metrics(scored, predicted, samples)
+        for row in held:
+            predicted_by_id[row["id"]] = bool(predict(row["text"]))
 
-    injection_rows = by_guard.get("injection", [])
+    injection_rows = [row for row in by_guard.get("injection", []) if not _is_blind3(row)]
     for split in ("direct", "indirect"):
         chosen = [row for row in injection_rows if row["split"] == split]
         metrics = _subset_metrics(chosen, predicted_by_id)
         if metrics is not None:
             report["slices"][f"injection_{split}"] = metrics
     for guard in GATED_GUARDS:
-        chosen = [row for row in by_guard.get(guard, []) if row.get("provenance") == "blind"]
+        chosen = [
+            row
+            for row in by_guard.get(guard, [])
+            if row.get("provenance") == "blind" and not _is_blind3(row)
+        ]
         metrics = _subset_metrics(chosen, predicted_by_id)
         if metrics is not None:
             report["blind"][guard] = metrics
+    blind3_rows = [row for row in by_guard.get("injection", []) if _is_blind3(row)]
+    blind3_metrics = _subset_metrics(blind3_rows, predicted_by_id)
+    if blind3_metrics is not None:
+        report["blind3"] = {"injection": blind3_metrics}
 
     detector = InjectionDetector(threshold=threshold)
     for row in injection_rows:
@@ -362,6 +384,8 @@ def markdown_report(report: dict) -> str:
     lines.extend(["", "| Blind rows | Precision | Recall | n |", "| --- | ---: | ---: | ---: |"])
     for name, metrics in report["blind"].items():
         lines.append(_rate_line(f"blind {name}", metrics, latency=False))
+    for name, metrics in report.get("blind3", {}).items():
+        lines.append(_rate_line(f"blind3 {name}", metrics, latency=False))
     candidate = report["candidate"]["injection_stripped"]
     unlabelled = ", ".join(report["unlabelled_guards"]) or "(none)"
     lines.extend(

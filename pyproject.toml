@@ -79,7 +79,8 @@ extend-exclude = [
 [tool.ruff.format]
 # Ruff treats a Python fence as Python and rewrites the pymdown snippet
 # marker `--8<--` into a comparison. That marker has to stay exact.
-exclude = ["docs/index.md", "docs/install.md"]
+# The blind3 brief is pinned by sha256, so its fences stay as authored.
+exclude = ["docs/index.md", "docs/install.md", "evals/v1/blind3_BRIEF.md"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "W", "UP", "S", "B", "A", "C4", "SIM", "D"]

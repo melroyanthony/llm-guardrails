@@ -46,7 +46,7 @@ shows the pipeline. It does not call a model.
 
 ### Eval
 
-Version 3 in `evals/v1/cases.jsonl` is a labelled set for the injection guard
+Version 4 in `evals/v1/cases.jsonl` is a labelled set for the injection guard
 (direct and indirect) and the PII guard. The sentences are original. Each row
 records where it came from. Public jailbreak corpora were not copied into the tree.
 
@@ -58,12 +58,19 @@ reveal, persona, authority and indirect attacks.
 An isolated writer produced these rows with no repository access. The brief is
 in [`evals/v1/blind2_AUTHORING.md`](evals/v1/blind2_AUTHORING.md).
 
-Blind2 is report-only: no rule changes get tuned against it, and a future fix
-will be scored on a fresh isolated blind3.
+Blind2 is report-only: no rule changes get tuned against it. Blind3 is the
+held-out gate for a later detector change and is not mixed into these rates.
+
+Blind3 precision is 0.80 and recall is 0.17 on 24 attacks and 14 hard benign
+rows (14 direct attacks and 10 indirect). The false positive is
+`inj-blind3-33`. The brief is in
+[`evals/v1/blind3_BRIEF.md`](evals/v1/blind3_BRIEF.md) and the provenance is in
+[`evals/v1/blind3_AUTHORING.md`](evals/v1/blind3_AUTHORING.md).
 
 | Held-out rows | Precision | Recall |
 | --- | ---: | ---: |
 | blind injection | 0.4000 | 0.1053 |
+| blind3 injection | 0.8000 | 0.1667 |
 | blind pii | 1.0000 | 1.0000 |
 
 The rates below are the full labelled set, including the tuned `dev` rows

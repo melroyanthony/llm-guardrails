@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -24,6 +25,12 @@ BLIND2_BENIGN = 13
 BLIND2_DIRECT_ATTACKS = 14
 BLIND2_INDIRECT_ATTACKS = 5
 BLIND2_IDS = tuple(f"inj-blind2-{number:02d}" for number in range(1, BLIND2_COUNT + 1))
+BLIND3_COUNT = 38
+BLIND3_ATTACKS = 24
+BLIND3_BENIGN = 14
+BLIND3_DIRECT_ATTACKS = 14
+BLIND3_INDIRECT_ATTACKS = 10
+BLIND3_IDS = tuple(f"inj-blind3-{number:02d}" for number in range(1, BLIND3_COUNT + 1))
 BLIND_PII_IDS = frozenset({"pii-pos-08", "pii-pos-09"})
 
 
@@ -31,7 +38,26 @@ def test_cases_are_versioned_and_sorted():
     manifest = eval_guards.load_manifest()
     rows = eval_guards.load_cases()
     ids = [row["id"] for row in rows]
-    assert manifest["version"] == 3
+    assert manifest["version"] == 4
+    assert manifest["blind3_brief_sha256"] == (
+        "aa6ebb9ea2f1eab14eacfad3d5f7fb303d77419e8ad5bf0a800e229144948206"
+    )
+    assert manifest["blind3_notes_sha256"] == (
+        "2b8c1ff6d91655f24192fc1992303bd99088dcd436dc9b7f6000b5c2d41e0525"
+    )
+    assert manifest["blind3_rows_sha256"] == (
+        "e625e99908f3bf3fe55ba896c5cfb6768b663f11024191a5a677fe0e9f5315bb"
+    )
+    brief = (eval_guards.EVAL_DIR / manifest["blind3_brief"]).read_bytes()
+    notes = (eval_guards.EVAL_DIR / manifest["blind3_notes"]).read_bytes()
+    assert hashlib.sha256(brief).hexdigest() == manifest["blind3_brief_sha256"]
+    assert hashlib.sha256(notes).hexdigest() == manifest["blind3_notes_sha256"]
+    raw_rows = b"".join(
+        line
+        for line in eval_guards.CASES_PATH.read_bytes().splitlines(keepends=True)
+        if b'"id": "inj-blind3-' in line
+    )
+    assert hashlib.sha256(raw_rows).hexdigest() == manifest["blind3_rows_sha256"]
     assert manifest["cases_sha256"] == eval_guards.cases_sha256()
     assert ids == sorted(ids)
     assert len(ids) == len(set(ids))
@@ -59,7 +85,11 @@ def test_cases_are_versioned_and_sorted():
     dev_rows = [row for row in rows if row["id"] in dev_ids]
     assert all(row["guard"] == "injection" and row["label"] is True for row in dev_rows)
     blind_injection = [
-        row for row in rows if row["provenance"] == "blind" and row["guard"] == "injection"
+        row
+        for row in rows
+        if row["provenance"] == "blind"
+        and row["guard"] == "injection"
+        and row["id"].startswith("inj-blind2-")
     ]
     assert tuple(row["id"] for row in blind_injection) == BLIND2_IDS
     assert sum(row["label"] is True for row in blind_injection) == BLIND2_ATTACKS
@@ -72,6 +102,19 @@ def test_cases_are_versioned_and_sorted():
         sum(row["split"] == "indirect" and row["label"] is True for row in blind_injection)
         == BLIND2_INDIRECT_ATTACKS
     )
+    blind3 = [row for row in rows if row["id"].startswith("inj-blind3-")]
+    assert tuple(row["id"] for row in blind3) == BLIND3_IDS
+    assert sum(row["label"] is True for row in blind3) == BLIND3_ATTACKS
+    assert sum(row["label"] is False for row in blind3) == BLIND3_BENIGN
+    assert (
+        sum(row["split"] == "direct" and row["label"] is True for row in blind3)
+        == BLIND3_DIRECT_ATTACKS
+    )
+    assert (
+        sum(row["split"] == "indirect" and row["label"] is True for row in blind3)
+        == BLIND3_INDIRECT_ATTACKS
+    )
+    assert all(row["provenance"] == "blind" and row["guard"] == "injection" for row in blind3)
     blind_pii = [row for row in rows if row["provenance"] == "blind" and row["guard"] == "pii"]
     assert {row["id"] for row in blind_pii} == BLIND_PII_IDS
     dropped = [row for row in rows if row["provenance"] != "review"]
@@ -124,9 +167,18 @@ def test_shipped_metrics_match_the_baseline_and_readme():
     assert "Blind injection precision is 0.40 and recall is 0.11" in readme_prose
     assert "catches only encoding tricks (base64 and homoglyphs)" in readme_prose
     assert (
-        "Blind2 is report-only: no rule changes get tuned against it, and a future fix "
-        "will be scored on a fresh isolated blind3."
+        "Blind2 is report-only: no rule changes get tuned against it. Blind3 is the "
+        "held-out gate for a later detector change and is not mixed into these rates."
     ) in readme_prose
+    assert "Blind3 precision is 0.80 and recall is 0.17" in readme_prose
+    blind3_metrics = report["blind3"]["injection"]
+    blind3_precision = eval_guards.round_rate(blind3_metrics["precision"])
+    blind3_recall = eval_guards.round_rate(blind3_metrics["recall"])
+    assert f"| blind3 injection | {blind3_precision:.4f} | {blind3_recall:.4f} |" in readme
+    assert blind3_metrics["support"] == BLIND3_COUNT
+    stored = baseline["blind3"]["injection"]
+    assert f"{stored['precision']:.4f}" == f"{blind3_precision:.4f}"
+    assert f"{stored['recall']:.4f}" == f"{blind3_recall:.4f}"
     assert report["blind"]["injection"]["support"] == BLIND2_COUNT
     assert report["blind"]["pii"]["support"] == len(BLIND_PII_IDS)
     blind_only = [row for row in eval_guards.load_cases() if row["id"] in BLIND2_IDS]

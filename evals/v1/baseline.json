@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "guards": {
     "injection": {
       "precision": 0.75,
@@ -8,6 +8,12 @@
     "pii": {
       "precision": 1.0,
       "recall": 1.0
+    }
+  },
+  "blind3": {
+    "injection": {
+      "precision": 0.8,
+      "recall": 0.1667
     }
   }
 }
