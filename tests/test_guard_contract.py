@@ -78,7 +78,11 @@ def test_pipeline_and_guard_signatures_match_v038():
         ("text", inspect.Parameter.empty),
         ("mapping", inspect.Parameter.empty),
     ]
-    assert _kinds(InjectionDetector) == [("threshold", 0.5)]
+    assert _kinds(InjectionDetector) == [
+        ("threshold", 0.5),
+        ("use_ml", False),
+        ("model_path", None),
+    ]
     assert _kinds(InjectionDetector.score) == [("text", inspect.Parameter.empty)]
     assert _kinds(InjectionDetector.detect) == [
         ("text", inspect.Parameter.empty),

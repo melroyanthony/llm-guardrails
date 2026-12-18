@@ -2,7 +2,7 @@
 
 Ferroguard is a library of heuristics. Use it as one check in your own system.
 
-- It does not call a model, and it does not decide that a prompt or a reply is safe.
+- The default install does not call a model. The optional `ml` extra runs one local ONNX classifier and does not call a remote model. Neither result decides that a prompt or a reply is safe.
 - It does not claim GDPR compliance, SOC 2 coverage, or a benchmark score.
 - PII detection is regex and context rules. It misses text outside those rules and it can redact text you did not expect.
 - Injection detection is a score over known patterns. Novel wording can score under `0.5` and still be unwanted.

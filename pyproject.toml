@@ -38,6 +38,12 @@ api = [
 otel = [
     "opentelemetry-api>=1.46.2,<2",
 ]
+ml = [
+    "onnxruntime>=1.20,<2",
+    "tokenizers>=1.0,<2",
+    "numpy>=1.21.6,<2.5",
+    "huggingface-hub>=0.20,<3",
+]
 
 [dependency-groups]
 dev = [

@@ -4,6 +4,7 @@
 
 ### Features
 
+* feat(injection): optional ONNX prompt-injection stage behind the `ferroguard[ml]` extra
 * feat(injection): fold non-ASCII confusables with the UTS #39 skeleton
 
 ## [0.4.0](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.4.0) (2026-12-17)
