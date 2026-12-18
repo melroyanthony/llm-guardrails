@@ -17,6 +17,7 @@ from llm_guardrails.injection_ml import (
     MODEL_SHA256,
     TOKENIZER_SHA256,
     OnnxInjectionStage,
+    _injection_probability,
     load_stage,
 )
 
@@ -159,10 +160,19 @@ def test_batch_and_async_match_the_sync_score(monkeypatch):
     asyncio.run(check())
 
 
+def test_non_negative_logits_that_sum_to_one_still_use_softmax():
+    numpy = pytest.importorskip("numpy")
+    score = _injection_probability(numpy, numpy.asarray([0.05, 0.95]))
+    assert score == pytest.approx(0.7109, abs=1e-4)
+    assert score != pytest.approx(0.95)
+
+
 def test_missing_extra_names_the_install(monkeypatch, tmp_path: Path):
     _seed(tmp_path)
+    hashed: list[Path] = []
 
     def fake_hash(path: Path) -> str:
+        hashed.append(path)
         if path.name == "model.onnx":
             return MODEL_SHA256
         return TOKENIZER_SHA256
@@ -178,6 +188,7 @@ def test_missing_extra_names_the_install(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(builtins, "__import__", blocked)
     with pytest.raises(ImportError, match=r"ferroguard\[ml\]"):
         InjectionDetector(use_ml=True, model_path=tmp_path)
+    assert hashed == []
 
 
 def test_model_hash_mismatch_fails_before_session(monkeypatch, tmp_path: Path):

@@ -67,6 +67,7 @@ def load_stage(model_path: str | os.PathLike[str] | None) -> OnnxInjectionStage:
 
 def _load_local(directory: Path) -> OnnxInjectionStage:
     model, tokenizer = _resolve_files(directory)
+    _import_runtime()
     _verify(model, MODEL_SHA256, "model.onnx")
     _verify(tokenizer, TOKENIZER_SHA256, "tokenizer.json")
     return _open(model, tokenizer)
@@ -199,16 +200,13 @@ def _download_files() -> tuple[Path, Path]:
 
 
 def _injection_probability(np: Any, logits: Any) -> float:
-    # Class 1 is INJECTION in the pinned revision. The weight hash pins that order.
+    # Class 1 is INJECTION. The pinned weights emit raw logits, so this is always a softmax.
     values = np.asarray(logits, dtype=np.float64).reshape(-1)
     if values.size != 2 or bool(np.any(~np.isfinite(values))):
         raise RuntimeError("ONNX injection logits must be two finite class scores")
-    if bool(np.all(values >= 0.0)) and abs(float(values.sum()) - 1.0) < 1e-3:
-        score = float(values[1])
-    else:
-        shifted = values - values.max()
-        exp = np.exp(shifted)
-        score = float(exp[1] / exp.sum())
+    shifted = values - values.max()
+    exp = np.exp(shifted)
+    score = float(exp[1] / exp.sum())
     if not 0.0 <= score <= 1.0:
         raise RuntimeError("ONNX injection score was outside 0 to 1")
     return score
