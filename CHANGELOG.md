@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.6.0](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.6.0) (2026-12-20)
+
 ### Features
 
 * feat(pii): optional ONNX person-name stage behind the `ferroguard[ml]` extra
