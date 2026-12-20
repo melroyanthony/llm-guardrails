@@ -72,7 +72,12 @@ def test_pipeline_and_guard_signatures_match_v038():
         ("text", inspect.Parameter.empty),
         ("pii_mapping", None),
     ]
-    assert _kinds(PIIRedactor) == [("allow_entities", None), ("deny_entities", None)]
+    assert _kinds(PIIRedactor) == [
+        ("allow_entities", None),
+        ("deny_entities", None),
+        ("use_ml", False),
+        ("model_path", None),
+    ]
     assert _kinds(PIIRedactor.redact) == [("text", inspect.Parameter.empty)]
     assert _kinds(PIIRedactor.restore) == [
         ("text", inspect.Parameter.empty),

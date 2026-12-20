@@ -32,6 +32,8 @@ The async overhead in that run is mostly the `asyncio.to_thread` hop onto a work
 
 `scripts/eval_guards.py --check evals/v1/baseline.json` fails only when precision or recall falls more than `0.0001` below the baseline.
 
+`evals/v1/pii_ner.jsonl` is a separate report-only set of bare person names and hard benigns. It is not mixed into the gated `pii` rates. The default regex redactor misses those bare names. `PIIRedactor(use_ml=True, model_path=...)` maps only `PER` onto `NAME` and does not require a context word.
+
 ## Optional ONNX stage
 
 `pip install 'ferroguard[ml]'` and `InjectionDetector(use_ml=True, model_path=...)` add a local ONNX classifier. The default detector and this gate stay on the regex score. The weights are ProtectAI `deberta-v3-base-prompt-injection-v2`, Apache-2.0, revision `90c9989b1a342275dd0d1a95aad283c04e075671`. `onnx/model.onnx` is 704.6 MiB and `onnx/tokenizer.json` is 8.6 MB. Both sha256 digests are checked before a session is created. A missing directory or a mismatched file fails closed. `FERROGUARD_INJECTION_MODEL` is that directory when `model_path` is omitted. With `use_ml=True` and no directory, the extra downloads the pinned revision. An air-gapped process should pass a directory that is already on disk.
