@@ -264,11 +264,19 @@ def align_tokens(text: str, tokens: list[str]) -> list[tuple[int, int] | None]:
         if not continuation:
             while cursor < len(text) and text[cursor].isspace():
                 cursor += 1
-        if not text.startswith(piece, cursor):
+        if text.startswith(piece, cursor):
+            offsets.append((cursor, cursor + len(piece)))
+            cursor += len(piece)
+            continue
+        if continuation:
             offsets.append(None)
             continue
-        offsets.append((cursor, cursor + len(piece)))
-        cursor += len(piece)
+        found = text.find(piece, cursor)
+        if found == -1:
+            offsets.append(None)
+            continue
+        offsets.append((found, found + len(piece)))
+        cursor = found + len(piece)
     return offsets
 
 

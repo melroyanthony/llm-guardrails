@@ -255,6 +255,47 @@ def test_mid_word_fragments_are_rejected():
     assert tuple(span[2] for span in merged if span[2] != "Jane") == ("Doe",)
 
 
+def test_align_tokens_recovers_after_unk_before_a_name():
+    greek = "Ο ασθενής Jane Doe έφυγε."
+    greek_tokens = ["[UNK]", "[UNK]", "Jane", "Doe", "[UNK]"]
+    greek_offsets = align_tokens(greek, greek_tokens)
+    assert greek_offsets[2] == (greek.index("Jane"), greek.index("Jane") + 4)
+    assert greek_offsets[3] == (greek.index("Doe"), greek.index("Doe") + 3)
+    greek_spans = person_spans(
+        greek,
+        ["O", "O", "B-PER", "I-PER", "O"],
+        greek_offsets,
+    )
+    assert greek_spans == [(greek.index("Jane"), greek.index("Doe") + 3, "Jane Doe")]
+
+    prefixed = "🙂 李 Jane Doe"
+    prefixed_offsets = align_tokens(prefixed, ["[UNK]", "[UNK]", "Jane", "Doe"])
+    prefixed_spans = person_spans(prefixed, ["O", "O", "B-PER", "I-PER"], prefixed_offsets)
+    assert prefixed_spans == [(prefixed.index("Jane"), prefixed.index("Doe") + 3, "Jane Doe")]
+
+
+def test_align_tokens_recovers_after_normalized_and_curly_quote_tokens():
+    accented = "café Jane Doe"
+    accented_offsets = align_tokens(accented, ["cafe", "Jane", "Doe"])
+    assert accented_offsets[0] is None
+    accented_spans = person_spans(accented, ["O", "B-PER", "I-PER"], accented_offsets)
+    assert accented_spans == [(accented.index("Jane"), accented.index("Doe") + 3, "Jane Doe")]
+
+    quoted = "“Hello” Jane Doe"
+    quoted_offsets = align_tokens(quoted, ['"', "Hello", '"', "Jane", "Doe"])
+    assert quoted_offsets[0] is None
+    quoted_spans = person_spans(quoted, ["O", "O", "O", "B-PER", "I-PER"], quoted_offsets)
+    assert quoted_spans == [(quoted.index("Jane"), quoted.index("Doe") + 3, "Jane Doe")]
+
+
+def test_continuation_tokens_do_not_jump_a_gap():
+    text = "Jane Doe"
+    offsets = align_tokens(text, ["Jane", "##Doe"])
+    assert offsets[0] == (0, 4)
+    assert offsets[1] is None
+    assert person_spans(text, ["B-PER", "I-PER"], offsets) == [(0, 4, "Jane")]
+
+
 def test_regex_replica_matches_the_rust_redactor():
     rows = []
     for line in (ROOT / "evals" / "v1" / "cases.jsonl").read_text(encoding="utf-8").splitlines():
