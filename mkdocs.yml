@@ -57,6 +57,9 @@ nav:
   - Install: install.md
   - Guards: guides/guards.md
   - Limits: guides/limits.md
+  - Eval: guides/eval.md
+  - OWASP: guides/owasp.md
+  - Reference: reference.md
   - Demo: demo.md
 
 plugins:

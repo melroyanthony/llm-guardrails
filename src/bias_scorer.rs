@@ -1,4 +1,5 @@
 use once_cell::sync::Lazy;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
 use regex::Regex;
 
@@ -72,7 +73,6 @@ fn count_tokens(text: &str, tokens: &[&str]) -> usize {
 }
 
 /// Score text for demographic bias, returning (score, flags).
-#[pyfunction]
 pub fn bias_score(text: &str) -> (f64, Vec<String>) {
     let mut flags: Vec<String> = Vec::new();
     let mut raw_scores: Vec<f64> = Vec::new();
@@ -136,6 +136,29 @@ pub fn bias_score(text: &str) -> (f64, Vec<String>) {
     (total, flags)
 }
 
+pub fn bias_score_batch(texts: &[String]) -> Vec<(f64, Vec<String>)> {
+    texts.iter().map(|text| bias_score(text)).collect()
+}
+
+#[cfg(feature = "python")]
+#[pyfunction]
+#[pyo3(name = "bias_score")]
+pub fn bias_score_py(py: Python<'_>, text: &str) -> (f64, Vec<String>) {
+    let text = text.to_owned();
+    py.detach(move || bias_score(&text))
+}
+
+#[cfg(feature = "python")]
+#[pyfunction]
+#[pyo3(name = "bias_score_batch")]
+pub fn bias_score_batch_py(
+    py: Python<'_>,
+    texts: &Bound<'_, PyAny>,
+) -> PyResult<Vec<(f64, Vec<String>)>> {
+    let texts = crate::pybatch::extract_text_batch(texts)?;
+    Ok(py.detach(move || bias_score_batch(&texts)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,5 +183,22 @@ mod tests {
         let (score, flags) = bias_score("All women are emotional.");
         assert!(score > 0.0);
         assert!(!flags.is_empty());
+    }
+
+    #[test]
+    fn test_batch_matches_single_calls() {
+        let texts = vec![
+            "The weather today is sunny.".to_string(),
+            "All women are emotional.".to_string(),
+            String::new(),
+        ];
+        assert!(bias_score_batch(&[]).is_empty());
+        assert_eq!(
+            bias_score_batch(&texts),
+            texts
+                .iter()
+                .map(|text| bias_score(text))
+                .collect::<Vec<_>>()
+        );
     }
 }

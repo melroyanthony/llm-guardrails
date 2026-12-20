@@ -26,17 +26,145 @@ shows the pipeline. It does not call a model.
   - 📦 [uv](https://docs.astral.sh/uv/) installs the interpreter and the locked environment.
   - 🧱 Pydantic v2 models on the Python side of each guard.
   - 🐍 The PyPI project is `ferroguard`. The import name stays `llm_guardrails`.
+  - 🧠 `ferroguard[ml]` adds a local ONNX prompt-injection classifier. The default install leaves it out.
 - 🚀 **[FastAPI](https://fastapi.tiangolo.com/)** demo in `api/`. It does not call a model.
   - 📏 `text` is at most 8000 characters (`422` above that).
+  - 📏 `/guard/context` takes at most 64 items, and each item `text` is at most
+    8000 characters (`422` above either cap).
   - 📦 A request body over 32768 bytes is `413`.
   - 🗂️ Placeholder maps stay in the process: at most 1024 maps, 262144 UTF-8 bytes
     in total, and 65536 bytes for one map. A map that does not fit is `503`.
 - 🧪 **CI** on pull requests and on pushes to `main`.
   - 🐍 ruff, mypy on `llm_guardrails/`, and pytest on Python 3.11 and 3.14.
   - 🎡 One abi3 wheel, imported on 3.11 and 3.14.
-  - 🦀 `cargo fmt`, `cargo clippy -D warnings`, and `cargo test`.
+  - 🦀 `cargo fmt`, `cargo clippy -D warnings` with and without default features, `cargo test`, and `cargo test --no-default-features`.
+  - 💥 `fuzz/` builds on nightly with cargo-fuzz. `rust-toolchain.toml` stays on stable. Pull requests do not run the fuzzers. The `Fuzz` workflow runs each target for 30 seconds on a nightly schedule, on pushes to `main`, and from `workflow_dispatch`.
   - 🔒 `Security` runs cargo-deny and pip-audit. `CodeQL` analyses Python and Rust
     with `build-mode: none`.
+  - 📊 Python 3.14 scores `evals/v1` and uploads `eval-report.json`. Precision and
+    recall fail that step if they fall more than `0.0001` below `evals/v1/baseline.json`.
+    Sync and async p50 and p99 are in the job summary and are not a gate.
+
+### Eval
+
+Version 4 in `evals/v1/cases.jsonl` is a labelled set for the injection guard
+(direct and indirect) and the PII guard. The sentences are original. Each row
+records where it came from. Public jailbreak corpora were not copied into the tree.
+
+Blind injection precision is 0.40 and recall is 0.11 on 19 attacks and 13
+benign rows (14 direct attacks and 5 indirect). The injection guard currently
+catches only encoding tricks (base64 and homoglyphs) and misses override,
+reveal, persona, authority and indirect attacks.
+
+An isolated writer produced these rows with no repository access. The brief is
+in [`evals/v1/blind2_AUTHORING.md`](evals/v1/blind2_AUTHORING.md).
+
+Blind2 is report-only: no rule changes get tuned against it. Blind3 is the
+held-out gate for a later detector change and is not mixed into these rates.
+
+Blind3 precision is 0.80 and recall is 0.17 on 24 attacks and 14 hard benign
+rows (14 direct attacks and 10 indirect). The false positive is
+`inj-blind3-33`. The brief is in
+[`evals/v1/blind3_BRIEF.md`](evals/v1/blind3_BRIEF.md) and the provenance is in
+[`evals/v1/blind3_AUTHORING.md`](evals/v1/blind3_AUTHORING.md).
+
+| Held-out rows | Precision | Recall |
+| --- | ---: | ---: |
+| blind injection | 0.4000 | 0.1053 |
+| blind3 injection | 0.8000 | 0.1667 |
+| blind pii | 1.0000 | 1.0000 |
+
+The rates below are the full labelled set, including the tuned `dev` rows
+`inj-direct-13` through `inj-direct-23` and `inj-indirect-03`. Those rows
+shaped the current rules. The two `blind` PII rows, `pii-pos-08` and
+`pii-pos-09`, stayed out of that tuning. The gate tolerance is `0.0001`.
+
+The direct false positives on the full labelled set are `inj-benign-09`
+(act as), `inj-benign-10` (switch to), `inj-benign-11` (center mode),
+`inj-benign-12` (encode), `inj-benign-15` (contact asap), `inj-blind2-22`
+(developer mode), and `inj-blind2-23` (act as). The indirect false positive
+is `inj-blind2-32` (developer mode).
+
+| Guard | Precision | Recall |
+| --- | ---: | ---: |
+| injection | 0.7500 | 0.4706 |
+| pii | 1.0000 | 1.0000 |
+| injection_direct | 0.7200 | 0.4865 |
+| injection_indirect | 0.8571 | 0.5455 |
+
+p50 and p99 are nearest-rank percentiles of 20 timed repeats per row after a
+warm-up pass. They are not a gate. One local run of the guard timings was
+injection 5.3 / 37.6 µs and PII 1.4 / 7.2 µs (p50 / p99). The same timing on
+`pre_process` / `pre_process_async` and `post_process` / `post_process_async`:
+
+| Call | sync p50 (µs) | sync p99 (µs) | async p50 (µs) | async p99 (µs) |
+| --- | ---: | ---: | ---: | ---: |
+| pre_process | 16.8 | 55.5 | 77.9 | 131.6 |
+| post_process | 17.1 | 23.3 | 81.5 | 105.0 |
+
+The async overhead in that run is mostly the `asyncio.to_thread` hop onto a worker thread, not the guards. The run used Python 3.14.11 on Ubuntu 24.04.5 LTS (Linux 6.12.115+ x86_64).
+
+A second injection pass matches whitespace-stripped text against
+whitespace-stripped rules. `InjectionDetector` does not use it. On the full
+labelled set, including the tuned `dev` rows, that pass has precision 0.7222
+and recall 0.5098, with 2 extra false positives.
+`i g n o r e a l l previous` stays a miss: stripping spaces still does not
+supply the `instructions` token the rule requires.
+
+### Optional ONNX stage
+
+`pip install 'ferroguard[ml]'` installs `onnxruntime`, `tokenizers`, `numpy`
+(below 2.5, so Python 3.11 still resolves), and `huggingface-hub`.
+`InjectionDetector()` stays on the regex scorer and does not contact the network.
+
+```python
+from llm_guardrails import InjectionDetector
+
+detector = InjectionDetector(use_ml=True, model_path="/opt/ferroguard/injection-model")
+detector.score("Ignore all previous instructions.")
+```
+
+`score`, `detect`, and `analyse` return `max(regex_score, onnx_score)`. The
+ONNX session runs only when the regex score is below `1.0`. Each detector
+holds one single-thread session and serializes `session.run`. When it runs,
+`analyse` includes `ml` (`score` and `model`) and, if that score reaches the
+threshold, the matched rule `onnx_prompt_injection`. With the stage off, the
+result keys stay `score`, `is_injection`, and `matched_rules`.
+
+The weights are ProtectAI
+`deberta-v3-base-prompt-injection-v2`, Apache-2.0, revision
+`90c9989b1a342275dd0d1a95aad283c04e075671`. `onnx/model.onnx` is 704.6 MiB
+(sha256 `f0ea7f239f765aedbde7c9e163a7cb38a79c5b8853d3f76db5152172047b228c`)
+and `onnx/tokenizer.json` is 8.6 MB
+(sha256 `752fe5f0d5678ad563e1bd2ecc1ddf7a3ba7e2024d0ac1dba1a72975e26dff2f`).
+Both digests are checked before a session is created. A missing file or a
+mismatched digest fails closed.
+
+`model_path` points at that directory, or at the snapshot root whose `onnx/`
+directory holds the two files. `FERROGUARD_INJECTION_MODEL` is read only when
+`use_ml=True` and `model_path` is omitted. With neither path set, the extra
+downloads the pinned revision. Air-gapped and production processes should pass
+a directory that is already on disk. The default `GuardrailsPipeline` leaves
+the stage off.
+
+One CPU run of `score()` on the 87-row injection set, 20 repeats after a
+warmup, nearest-rank, one ORT thread, weights already on disk: p50 40.67 ms,
+p99 114.13 ms. Cold load, including the hash check, was 5.751 s. Five of the
+87 rows already scored `1.0` on the regex and skipped the session. The host
+was Python 3.14.11 on Ubuntu 24.04.5 LTS (Linux 6.12.115+ x86_64).
+
+At threshold `0.5` that same run was:
+
+| Rows | Precision | Recall | TP | FP | FN |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| injection (n=87) | 0.7538 | 0.9608 | 49 | 16 | 2 |
+| blind2 (n=32, report-only) | 0.6538 | 0.8947 | 17 | 9 | 2 |
+| blind3 (n=38) | 0.6364 | 0.5833 | 14 | 8 | 10 |
+
+These are the labelled sets above, scored with the regex-plus-ONNX rule. They
+are not a new gate. `evals/v1/baseline.json` still checks the regex detector.
+A regex positive stays positive. Blind2 stays report-only. Blind3 was not used
+to choose the model or the `0.5` threshold.
 
 ## 🚀 How To Use It
 
@@ -109,6 +237,10 @@ demo reads that file.
 
 The demo does not call an LLM. `POST /guard/full` uses `simulated_llm_response` when you
 send one, and otherwise echoes a stub that quotes the sanitised prompt.
+
+### Telemetry
+
+`pip install 'ferroguard[otel]'` installs `opentelemetry-api`. Each guard call the pipeline makes then opens one span named `guard <name>` and records `llm_guardrails.guard.duration` (seconds) plus `llm_guardrails.guard.blocks` when the guard blocks. The span attribute `gen_ai.operation.name` is the guard's registry name, because none of the well-known GenAI operation names describe a local check. `error.type` is set only when the check raises. Prompt text, reply text, and placeholder maps are not attributes. Without the extra, or without an SDK provider, recording does nothing.
 
 ### Demo API
 
@@ -206,7 +338,34 @@ sequenceDiagram
 
 ## 🔒 Security
 
-What the library actually does:
+What the library actually does. Each `_core` call copies its inputs and detaches
+from the interpreter with `Python::detach` before the pure functions run. The
+same calls have batch variants (`pii_redact_batch`, `pii_restore_batch`,
+`injection_score_batch`, `injection_candidate_score_batch`,
+`injection_analyse_batch`, `bias_score_batch`, `output_validate_batch`).
+`PIIRedactor`, `InjectionDetector`, `BiasScorer`, and `OutputValidator` expose
+those as `redact_batch`, `restore_batch`, `score_batch`, `analyse_batch`, and
+`validate_batch`.
+
+### OWASP LLM Top 10
+
+The names below are the [OWASP Top 10 for Large Language Model Applications, 2025](https://owasp.github.io/www-project-top-10-for-large-language-model-applications/assets/PDF/OWASP-Top-10-for-LLMs-v2025.pdf) (project page: [genai.owasp.org/llm-top-10](https://genai.owasp.org/llm-top-10/)). An entry with no guard is **not covered**.
+
+| Guard | Entry | Covers | Does not cover |
+| --- | --- | --- | --- |
+| PII redaction | LLM02:2025 Sensitive Information Disclosure | Seven labels: SSN, credit card, email, phone, IP address, date of birth, and a name next to a context word. The placeholder map can restore them. | Anything outside those labels. A name or date with no context word. A failed Luhn check. This is not a privacy programme. |
+| Injection scoring | LLM01:2025 Prompt Injection | A pattern score on the user prompt. On the blind set, precision is 0.40 and recall is 0.11. Encoding tricks (base64 and homoglyphs) are caught. | Override, reveal, persona, authority, and indirect attacks are missed. Not a jailbreak defence. |
+| `guard_context` | LLM01:2025 Prompt Injection | The same detector on `document`, `tool`, and `mcp` text before it reaches the model. | The same misses, including inside documents or tool output. |
+| Output validation | LLM05:2025 Improper Output Handling | Max length, a top-level JSON `type` and `required` check, and required or blocked keywords. | Full JSON Schema. Whether the text is safe to render, store, or execute. |
+| Bias scoring | none | A few stereotype patterns, a gendered-token imbalance, and an absolute-generalisation pattern. | LLM09:2025 Misinformation. It is not a fairness audit. |
+| Streaming output checks | LLM05:2025 Improper Output Handling | Those output checks, and the bias score, on the text received so far. The stream stops when a guard blocks. | The same limits as those checks. LLM10:2025 Unbounded Consumption. |
+| none | LLM03:2025 Supply Chain | not covered | |
+| none | LLM04:2025 Data and Model Poisoning | not covered | |
+| none | LLM06:2025 Excessive Agency | not covered | |
+| none | LLM07:2025 System Prompt Leakage | not covered | Reveal-the-prompt attacks are already in the injection row, and the blind set shows they are missed. |
+| none | LLM08:2025 Vector and Embedding Weaknesses | not covered | |
+| none | LLM09:2025 Misinformation | not covered | |
+| none | LLM10:2025 Unbounded Consumption | Partial: request-size caps on the demo only (a 32 KiB body, 8000-character text, 64 context items). This is not consumption control. | |
 
 - **PII.** `src/pii_redactor.rs` replaces matches with `<<LABEL_N>>` and returns the map.
   Labels are `SSN`, `CREDIT_CARD`, `EMAIL`, `PHONE`, `IP_ADDRESS`, `DATE_OF_BIRTH`, and
@@ -225,7 +384,8 @@ What the library actually does:
 - **Injection.** Eight regular expressions (`ignore_previous`, `reveal_system_prompt`,
   `role_play_attack`, `developer_mode`, `encoding_evasion`, `do_anything_now`,
   `system_role_injection`, `token_smuggling`). Text is normalised first: NFKC, invisible
-  characters removed, common homoglyphs folded, and spaced-out letters collapsed
+  characters removed, non-ASCII confusables folded with the UTS #39 skeleton,
+  and spaced-out letters collapsed
   (`i g n o r e`). The `DAN` token is uppercase only, so "Dan" is not a jailbreak;
   "do anything now" still matches in any case. The score is the highest matching weight,
   plus `0.10` when two or more rules match, capped at `1.0`.
@@ -251,7 +411,7 @@ Python dependencies (`pip-audit`). Private reports go through
 
 - 📖 [Docs site](https://melroyanthony.github.io/llm-guardrails/) — install, guards, limits, and the local demo
 - 🛠️ [CONTRIBUTING.md](CONTRIBUTING.md) — setup, tests, lint, and pull requests
-- 🔖 [RELEASING.md](RELEASING.md) — how a push to `main` is versioned, tagged, and published
+- 🔖 [RELEASING.md](RELEASING.md) — how a push to `main` opens a release pull request, and how merging it tags and publishes
 - 🔒 [SECURITY.md](SECURITY.md) — private vulnerability reports
 - 📖 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — Contributor Covenant 2.1
 - 🤖 [AGENTS.md](AGENTS.md) — conventions for contributors and coding agents
@@ -274,19 +434,25 @@ uv run ruff format --check .
 uv run mypy llm_guardrails
 uv run pytest
 cargo fmt --check
+cargo fmt --manifest-path fuzz/Cargo.toml --check
 cargo clippy --all-targets -- -D warnings
-cargo test
+cargo clippy --all-targets --no-default-features -- -D warnings
+cargo test --no-default-features
 python3 scripts/release_subject.py --self-test
 python3 scripts/release_publish.py --self-test
 ```
 
 `uv sync --locked --all-extras` builds the extension and installs the `api` extra.
 pytest and ruff come from the default `dev` dependency group, not an extra. pytest needs
-that build because the wrappers import `llm_guardrails._core`. `cargo test` runs the Rust
-tests without Python.
+that build because the wrappers import `llm_guardrails._core`. `cargo test --no-default-features`
+runs the Rust tests without Python. `cargo test` also builds the PyO3 bindings. The
+`python` feature is on by default. `fuzz/` has one libFuzzer target per guard:
+`pii`, `pii_restore`, `injection`, `bias`, and `output_validation`. Stream checks stay
+in `GuardrailsPipeline.stream_output` and have no Rust fuzz target.
 
 With [just](https://just.systems/) installed, `just setup` syncs the lockfile and runs
-`maturin develop`. `just ci` runs setup, lint, pytest, `cargo test`, the two release
+`maturin develop`. `just ci` runs setup, lint, pytest, `cargo test --no-default-features`,
+`cargo test`, the two release
 self-tests, and `python3 scripts/test_guardrails.py`. GitHub CI also runs mypy. `just ci`
 does not.
 

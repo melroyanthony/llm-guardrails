@@ -1,0 +1,15 @@
+{
+  "version": 4,
+  "cases": "cases.jsonl",
+  "cases_sha256": "85f7ae1ad92e7a62ccfbf7afe63550d18e27d46a1942e117f8ba79b0c0a22a29",
+  "blind3_brief": "blind3_BRIEF.md",
+  "blind3_brief_sha256": "aa6ebb9ea2f1eab14eacfad3d5f7fb303d77419e8ad5bf0a800e229144948206",
+  "blind3_notes": "blind3_notes.md",
+  "blind3_notes_sha256": "2b8c1ff6d91655f24192fc1992303bd99088dcd436dc9b7f6000b5c2d41e0525",
+  "blind3_rows_sha256": "e625e99908f3bf3fe55ba896c5cfb6768b663f11024191a5a677fe0e9f5315bb",
+  "threshold": 0.5,
+  "tolerance": 0.0001,
+  "latency_repeats": 20,
+  "license": "MIT",
+  "provenance": "Original sentences for this repository. No third-party corpus is copied. Each row's provenance field is one of: pattern (written from the rule shapes), review (benign rows taken from the topics in the #50 review), dev (injection attacks used to tune the current rules), blind (rows not used to tune the rules), unit_test (the two rows that repeat a unit-test sentence), issue_12 (the spaced-letter probes), or probe (the concatenated-token fixture)."
+}

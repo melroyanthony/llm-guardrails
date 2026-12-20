@@ -24,7 +24,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install uv and Python 3.14
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.7"
           python-version: "3.14"
@@ -41,7 +41,7 @@ jobs:
           echo "channel=${channel}" >> "$GITHUB_OUTPUT"
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ steps.rust-channel.outputs.channel }}
 
@@ -62,14 +62,15 @@ jobs:
         with:
           path: site
 
-  # Publishes only when someone runs this workflow by hand.
+  # A hand run publishes, except on a release branch. The release job
+  # dispatches this workflow there, and that run must not deploy.
   # Settings → Pages → Source must be GitHub Actions first.
   # A push to main does not deploy, so a missing Pages setting
   # does not fail the branch.
   deploy:
     name: Deploy GitHub Pages
     needs: build
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/heads/release/')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

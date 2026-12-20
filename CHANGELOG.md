@@ -2,6 +2,56 @@
 
 ## Unreleased
 
+### Features
+
+* feat(pii): optional ONNX person-name stage behind the `ferroguard[ml]` extra
+
+## [0.5.0](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.5.0) (2026-12-18)
+
+### Features
+
+* feat(injection): optional ONNX prompt-injection stage behind the `ferroguard[ml]` extra
+* feat(injection): fold non-ASCII confusables with the UTS #39 skeleton
+
+## [0.4.0](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.4.0) (2026-12-17)
+
+### Breaking changes
+
+* An injection threshold outside `[0, 1]`, including NaN, raises `ValueError`; a bool or non-number raises `TypeError`. This applies to `InjectionDetector`, its per-call `detect`/`analyse`/`analyse_batch` (and async variants), and `guard_context` (and `guard_context_async`). `GuardrailsPipeline(injection_threshold=)` raises the same errors at construction, and `GuardContext.injection_threshold` rejects a bool, NaN, or a value outside `[0, 1]`.
+
+### Bug Fixes
+
+* fix(api): do not close a finished stream source on the sync, plain, or async path (#80)
+* fix(api): fetch plain stream iterators off the event loop
+* fix(api): cap guard_context requests and reject an out-of-range or boolean threshold
+
+### Features
+
+* feat(telemetry): record an OpenTelemetry span, a duration histogram, and the `llm_guardrails.guard.blocks` counter for each guard call when the optional `otel` extra is installed
+* docs: add eval, OWASP, and API pages to the GitHub Pages site
+* feat(eval): report async p50 and p99 beside the sync pipeline latency
+* feat(injection): scan documents, tool results, and MCP output with guard_context
+* docs: map guards to the OWASP Top 10 for LLM Applications (2025)
+* feat(api): add async guard calls and stream output checks off the event loop
+
+### Performance
+
+* perf(core): release the interpreter around each guard call and score a list in one call
+
+### CI
+
+* ci(release): run Docs, CodeQL, and Security on the release pull request
+
+## [0.3.8](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.3.8) (2026-11-22)
+
+### CI
+
+* ci(release): publish PyPI from the merged release pull request
+
+### Tests
+
+* test(eval): measure precision and recall per guard
+
 ## [0.3.7](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.3.7) (2026-11-13)
 
 ### CI

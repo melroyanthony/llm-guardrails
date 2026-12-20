@@ -8,6 +8,7 @@ Endpoints
 ---------
 POST /guard/input   -- Run input guardrails (PII redaction + injection detection)
 POST /guard/output  -- Run output guardrails (validation + bias scoring + PII restore)
+POST /guard/context -- Scan documents, tool results, and MCP payloads
 POST /guard/full    -- Full pipeline: input guards -> simulated LLM -> output guards
 GET  /health        -- Health check
 
@@ -20,9 +21,13 @@ popped on the first ``/guard/output`` call. It is not shared across workers.
 
 from __future__ import annotations
 
+import math
 from importlib.metadata import PackageNotFoundError, version
 
 from fastapi import FastAPI, HTTPException
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from api.body_limit import LimitRequestBody
@@ -33,9 +38,14 @@ from api.pii_store import (
     MappingStore,
     mapping_nbytes,
 )
+from llm_guardrails.injection_detector import ContextGuardResult, ContextItem, guard_context_async
 from llm_guardrails.pipeline import GuardrailsPipeline
 
 MAX_TEXT_LENGTH = 8_000
+# One request is one retrieval batch. Typical top-k is under 20. 64 is above
+# that, and it still stops a client from sending a long list of short strings
+# that fits under the 32 KiB body cap.
+MAX_CONTEXT_ITEMS = 64
 MAX_BODY_BYTES = 32 * 1024
 MAPPING_TTL_SECONDS = 15 * 60
 MAX_MAPPING_ENTRIES = DEFAULT_MAX_ENTRIES
@@ -84,15 +94,41 @@ app = FastAPI(
 app.add_middleware(LimitRequestBody, max_bytes=MAX_BODY_BYTES)
 
 
+def _json_safe(value: object) -> object:
+    """Drop non-finite floats so a 422 body can be serialised."""
+    if isinstance(value, float) and not math.isfinite(value):
+        if math.isnan(value):
+            return "NaN"
+        return "Infinity" if value > 0 else "-Infinity"
+    if isinstance(value, dict):
+        return {key: _json_safe(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_json_safe(item) for item in value]
+    return value
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_errors_are_json(request: object, exc: RequestValidationError) -> JSONResponse:
+    """Return a 422 list, with non-finite floats replaced by strings."""
+    # Encode first: a validator's ctx holds the exception object. Then scrub
+    # non-finite floats, which the encoder leaves in place.
+    detail = _json_safe(jsonable_encoder(exc.errors()))
+    return JSONResponse(status_code=422, content={"detail": detail})
+
+
 class _RequestModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
 class InputRequest(_RequestModel):
+    """User prompt for ``/guard/input``."""
+
     text: str = Field(..., max_length=MAX_TEXT_LENGTH, description="User prompt to guard.")
 
 
 class OutputRequest(_RequestModel):
+    """Model text, and an optional mapping id, for ``/guard/output``."""
+
     text: str = Field(
         ...,
         max_length=MAX_TEXT_LENGTH,
@@ -109,6 +145,8 @@ class OutputRequest(_RequestModel):
 
 
 class FullRequest(_RequestModel):
+    """User prompt, and an optional canned model reply, for ``/guard/full``."""
+
     text: str = Field(
         ...,
         max_length=MAX_TEXT_LENGTH,
@@ -125,6 +163,8 @@ class FullRequest(_RequestModel):
 
 
 class InputResponse(BaseModel):
+    """Input-guard result. The placeholder map stays on the server."""
+
     sanitised_text: str
     pii_mapping_id: str | None
     injection_score: float
@@ -134,6 +174,8 @@ class InputResponse(BaseModel):
 
 
 class OutputResponse(BaseModel):
+    """Output-guard result after validation, bias scoring, and PII restore."""
+
     final_text: str
     is_valid: bool
     validation_issues: list[dict[str, str]]
@@ -143,12 +185,30 @@ class OutputResponse(BaseModel):
 
 
 class FullResponse(BaseModel):
+    """Input-guard result, and the output guard when the input was not blocked."""
+
     input_guard: InputResponse
     output_guard: OutputResponse | None = None
     blocked: bool
 
 
+class ContextItemIn(ContextItem):
+    """Route item: the library source labels, with the demo text cap."""
+
+    text: str = Field(..., max_length=MAX_TEXT_LENGTH)
+
+
+class ContextGuardRequest(_RequestModel):
+    """Documents, tool results, or MCP payloads to scan, plus a threshold."""
+
+    items: list[ContextItemIn] = Field(max_length=MAX_CONTEXT_ITEMS)
+    # strict so JSON true is not coerced to 1.0. ge/le reject NaN and infinities.
+    threshold: float = Field(0.5, ge=0.0, le=1.0, strict=True)
+
+
 class HealthResponse(BaseModel):
+    """Process status and the installed distribution version."""
+
     status: str
     version: str
 
@@ -174,8 +234,10 @@ def _remember_mapping(mapping: dict[str, str]) -> str | None:
     return stored
 
 
-def _input_response(text: str, *, remember: bool) -> tuple[InputResponse, dict[str, str], bool]:
-    pre = get_pipeline().pre_process(text)
+async def _input_response(
+    text: str, *, remember: bool
+) -> tuple[InputResponse, dict[str, str], bool]:
+    pre = await get_pipeline().pre_process_async(text)
     mapping_id = _remember_mapping(pre.pii_mapping) if remember else None
     response = InputResponse(
         sanitised_text=pre.sanitised_text,
@@ -188,8 +250,8 @@ def _input_response(text: str, *, remember: bool) -> tuple[InputResponse, dict[s
     return response, pre.pii_mapping, pre.blocked
 
 
-def _output_response(text: str, mapping: dict[str, str]) -> OutputResponse:
-    post = get_pipeline().post_process(text, mapping or None)
+async def _output_response(text: str, mapping: dict[str, str]) -> OutputResponse:
+    post = await get_pipeline().post_process_async(text, mapping or None)
     return OutputResponse(
         final_text=post.final_text,
         is_valid=post.validation.is_valid,
@@ -231,7 +293,7 @@ async def health():
 )
 async def guard_input(req: InputRequest):
     """Run input-side guardrails on user text."""
-    response, _mapping, _blocked = _input_response(req.text, remember=True)
+    response, _mapping, _blocked = await _input_response(req.text, remember=True)
     return response
 
 
@@ -239,13 +301,22 @@ async def guard_input(req: InputRequest):
 async def guard_output(req: OutputRequest):
     """Run output-side guardrails on LLM-generated text."""
     mapping = _load_mapping(req.pii_mapping_id)
-    return _output_response(req.text, mapping)
+    return await _output_response(req.text, mapping)
+
+
+@app.post("/guard/context", response_model=ContextGuardResult, tags=["guardrails"])
+async def guard_context_route(req: ContextGuardRequest):
+    """Scan retrieved documents, tool results, and MCP payloads for injection."""
+    try:
+        return await guard_context_async(req.items, threshold=req.threshold)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.post("/guard/full", response_model=FullResponse, tags=["guardrails"])
 async def guard_full(req: FullRequest):
     """Full pipeline: input guardrails -> (simulated) LLM -> output guardrails."""
-    input_result, mapping, blocked = _input_response(req.text, remember=False)
+    input_result, mapping, blocked = await _input_response(req.text, remember=False)
     if blocked:
         return FullResponse(input_guard=input_result, blocked=True)
 
@@ -254,6 +325,6 @@ async def guard_full(req: FullRequest):
     )
     return FullResponse(
         input_guard=input_result,
-        output_guard=_output_response(llm_output, mapping),
+        output_guard=await _output_response(llm_output, mapping),
         blocked=False,
     )

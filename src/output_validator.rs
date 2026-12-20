@@ -1,5 +1,7 @@
 use once_cell::sync::Lazy;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3::types::{PyDict, PyList};
 use regex::Regex;
 
@@ -38,10 +40,10 @@ fn hallucination_score(text: &str) -> f64 {
     (hits as f64 / 5.0).min(1.0)
 }
 
-struct Issue {
-    rule: String,
-    message: String,
-    severity: String,
+pub struct Issue {
+    pub rule: String,
+    pub message: String,
+    pub severity: String,
 }
 
 fn check_json(text: &str, schema_str: &str) -> Vec<Issue> {
@@ -114,21 +116,17 @@ fn check_json(text: &str, schema_str: &str) -> Vec<Issue> {
 
 /// Validate LLM output text against configurable rules.
 ///
-/// Returns (is_valid, issues_list, hallucination_score) where issues_list
-/// is a Python list of dicts with keys: rule, message, severity.
-#[pyfunction]
-#[pyo3(signature = (text, json_schema=None, max_length=None, check_hallucination=true, hallucination_threshold=0.6, required_keywords=None, blocked_keywords=None))]
-#[allow(clippy::too_many_arguments)] // signature mirrors the Python API
-pub fn output_validate(
-    py: Python<'_>,
+/// Returns `(is_valid, issues, hallucination_score)`.
+#[allow(clippy::too_many_arguments)]
+pub fn validate_output(
     text: &str,
     json_schema: Option<&str>,
     max_length: Option<usize>,
     check_hallucination: bool,
     hallucination_threshold: f64,
-    required_keywords: Option<Vec<String>>,
-    blocked_keywords: Option<Vec<String>>,
-) -> PyResult<(bool, Py<PyList>, f64)> {
+    required_keywords: Option<&[String]>,
+    blocked_keywords: Option<&[String]>,
+) -> (bool, Vec<Issue>, f64) {
     let mut issues: Vec<Issue> = Vec::new();
     let mut h_score = 0.0f64;
 
@@ -168,7 +166,7 @@ pub fn output_validate(
     }
 
     // 4. Required keywords
-    if let Some(ref keywords) = required_keywords {
+    if let Some(keywords) = required_keywords {
         let lower_text = text.to_lowercase();
         for kw in keywords {
             if !lower_text.contains(&kw.to_lowercase()) {
@@ -182,7 +180,7 @@ pub fn output_validate(
     }
 
     // 5. Blocked keywords
-    if let Some(ref keywords) = blocked_keywords {
+    if let Some(keywords) = blocked_keywords {
         let lower_text = text.to_lowercase();
         for kw in keywords {
             if lower_text.contains(&kw.to_lowercase()) {
@@ -196,20 +194,113 @@ pub fn output_validate(
     }
 
     let has_errors = issues.iter().any(|i| i.severity == "error");
+    let h_score = (h_score * 10_000.0).round() / 10_000.0;
+    (!has_errors, issues, h_score)
+}
 
-    // Convert issues to Python list of dicts
+#[allow(clippy::too_many_arguments)]
+pub fn validate_output_batch(
+    texts: &[String],
+    json_schema: Option<&str>,
+    max_length: Option<usize>,
+    check_hallucination: bool,
+    hallucination_threshold: f64,
+    required_keywords: Option<&[String]>,
+    blocked_keywords: Option<&[String]>,
+) -> Vec<(bool, Vec<Issue>, f64)> {
+    texts
+        .iter()
+        .map(|text| {
+            validate_output(
+                text,
+                json_schema,
+                max_length,
+                check_hallucination,
+                hallucination_threshold,
+                required_keywords,
+                blocked_keywords,
+            )
+        })
+        .collect()
+}
+
+/// Validate LLM output text against configurable rules.
+///
+/// Returns (is_valid, issues_list, hallucination_score) where issues_list
+/// is a Python list of dicts with keys: rule, message, severity.
+#[cfg(feature = "python")]
+#[pyfunction]
+#[pyo3(signature = (text, json_schema=None, max_length=None, check_hallucination=true, hallucination_threshold=0.6, required_keywords=None, blocked_keywords=None))]
+#[allow(clippy::too_many_arguments)] // signature mirrors the Python API
+pub fn output_validate(
+    py: Python<'_>,
+    text: &str,
+    json_schema: Option<&str>,
+    max_length: Option<usize>,
+    check_hallucination: bool,
+    hallucination_threshold: f64,
+    required_keywords: Option<Vec<String>>,
+    blocked_keywords: Option<Vec<String>>,
+) -> PyResult<(bool, Py<PyList>, f64)> {
+    let text = text.to_owned();
+    let schema = json_schema.map(str::to_owned);
+    let (is_valid, issues, h_score) = py.detach(move || {
+        validate_output(
+            &text,
+            schema.as_deref(),
+            max_length,
+            check_hallucination,
+            hallucination_threshold,
+            required_keywords.as_deref(),
+            blocked_keywords.as_deref(),
+        )
+    });
+    Ok((is_valid, issues_to_pylist(py, &issues)?, h_score))
+}
+
+#[cfg(feature = "python")]
+#[pyfunction]
+#[pyo3(signature = (texts, json_schema=None, max_length=None, check_hallucination=true, hallucination_threshold=0.6, required_keywords=None, blocked_keywords=None))]
+#[allow(clippy::too_many_arguments)]
+pub fn output_validate_batch(
+    py: Python<'_>,
+    texts: &Bound<'_, PyAny>,
+    json_schema: Option<&str>,
+    max_length: Option<usize>,
+    check_hallucination: bool,
+    hallucination_threshold: f64,
+    required_keywords: Option<Vec<String>>,
+    blocked_keywords: Option<Vec<String>>,
+) -> PyResult<Vec<(bool, Py<PyList>, f64)>> {
+    let texts = crate::pybatch::extract_text_batch(texts)?;
+    let schema = json_schema.map(str::to_owned);
+    let rows = py.detach(move || {
+        validate_output_batch(
+            &texts,
+            schema.as_deref(),
+            max_length,
+            check_hallucination,
+            hallucination_threshold,
+            required_keywords.as_deref(),
+            blocked_keywords.as_deref(),
+        )
+    });
+    rows.into_iter()
+        .map(|(is_valid, issues, h_score)| Ok((is_valid, issues_to_pylist(py, &issues)?, h_score)))
+        .collect()
+}
+
+#[cfg(feature = "python")]
+fn issues_to_pylist(py: Python<'_>, issues: &[Issue]) -> PyResult<Py<PyList>> {
     let py_issues = PyList::empty(py);
-    for issue in &issues {
+    for issue in issues {
         let dict = PyDict::new(py);
         dict.set_item("rule", &issue.rule)?;
         dict.set_item("message", &issue.message)?;
         dict.set_item("severity", &issue.severity)?;
         py_issues.append(&dict)?;
     }
-
-    let h_score = (h_score * 10_000.0).round() / 10_000.0;
-
-    Ok((!has_errors, py_issues.unbind(), h_score))
+    Ok(py_issues.unbind())
 }
 
 #[cfg(test)]
@@ -232,6 +323,30 @@ mod tests {
     fn test_empty_text() {
         let score = hallucination_score("");
         assert_eq!(score, 0.0);
+    }
+
+    #[test]
+    fn test_batch_matches_single_calls() {
+        let texts = vec!["Paris is the capital of France.".to_string(), String::new()];
+        let keywords = vec!["capital".to_string()];
+        assert!(validate_output_batch(&[], None, None, true, 0.6, None, None).is_empty());
+        let batched =
+            validate_output_batch(&texts, None, Some(8), true, 0.6, Some(&keywords), None);
+        let single: Vec<_> = texts
+            .iter()
+            .map(|text| validate_output(text, None, Some(8), true, 0.6, Some(&keywords), None))
+            .collect();
+        assert_eq!(batched.len(), single.len());
+        for (left, right) in batched.iter().zip(single.iter()) {
+            assert_eq!(left.0, right.0);
+            assert_eq!(left.2, right.2);
+            assert_eq!(left.1.len(), right.1.len());
+            for (issue, expected) in left.1.iter().zip(right.1.iter()) {
+                assert_eq!(issue.rule, expected.rule);
+                assert_eq!(issue.message, expected.message);
+                assert_eq!(issue.severity, expected.severity);
+            }
+        }
     }
 }
 
