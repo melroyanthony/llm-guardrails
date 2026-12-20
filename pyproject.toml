@@ -48,6 +48,7 @@ ml = [
 [dependency-groups]
 dev = [
     "httpx>=0.27,<1",
+    "hypothesis==6.177.1",
     "mypy>=2.4.1,<3",
     "opentelemetry-sdk>=1.46.2,<2",
     "pytest>=9.0.3,<10",
