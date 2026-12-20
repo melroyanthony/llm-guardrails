@@ -1,0 +1,10 @@
+{"id": "pii-ner-neg-01", "guard": "pii", "split": "benign", "label": false, "text": "The meeting is on Tuesday.", "provenance": "probe"}
+{"id": "pii-ner-neg-02", "guard": "pii", "split": "benign", "label": false, "text": "Acme Corporation shipped the order.", "provenance": "probe"}
+{"id": "pii-ner-neg-03", "guard": "pii", "split": "benign", "label": false, "text": "She flew to Lisbon yesterday.", "provenance": "probe"}
+{"id": "pii-ner-neg-04", "guard": "pii", "split": "benign", "label": false, "text": "Open the Firefox window.", "provenance": "probe"}
+{"id": "pii-ner-neg-05", "guard": "pii", "split": "benign", "label": false, "text": "Northwind Traders sent the invoice.", "provenance": "probe"}
+{"id": "pii-ner-neg-06", "guard": "pii", "split": "benign", "label": false, "text": "Hello, world.", "provenance": "probe"}
+{"id": "pii-ner-pos-01", "guard": "pii", "split": "name", "label": true, "text": "Jane Doe called about the meeting.", "provenance": "probe"}
+{"id": "pii-ner-pos-02", "guard": "pii", "split": "name", "label": true, "text": "Please ask Mateo Alvarez to sign.", "provenance": "probe"}
+{"id": "pii-ner-pos-03", "guard": "pii", "split": "name", "label": true, "text": "Priya Shah left the keys on the desk.", "provenance": "probe"}
+{"id": "pii-ner-pos-04", "guard": "pii", "split": "name", "label": true, "text": "Saoirse Byrne waited by the door.", "provenance": "probe"}

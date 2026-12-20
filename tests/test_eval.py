@@ -240,6 +240,18 @@ def test_pipeline_latency_reports_async_percentiles():
         assert metrics["sample_count"] == 2
 
 
+def test_pii_ner_file_is_report_only_and_separate_from_the_gate():
+    rows = eval_guards.load_pii_ner_cases()
+    assert rows
+    assert [row["id"] for row in rows] == sorted(row["id"] for row in rows)
+    metrics = eval_guards.score_pii_ner(rows)
+    assert metrics["recall"] == 0.0
+    assert metrics["false_positive"] == 0
+    gated = {row["id"] for row in eval_guards.load_cases() if row["guard"] == "pii"}
+    assert gated.isdisjoint({row["id"] for row in rows})
+    assert len(gated) == 19
+
+
 def test_nearest_rank_percentile_is_stable():
     samples = [float(value) for value in range(1, 101)]
     assert eval_guards.nearest_rank(samples, 50) == 50

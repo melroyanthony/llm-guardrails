@@ -30,6 +30,7 @@ from llm_guardrails.pipeline import GuardrailsPipeline
 ROOT = Path(__file__).resolve().parents[1]
 EVAL_DIR = ROOT / "evals" / "v1"
 CASES_PATH = EVAL_DIR / "cases.jsonl"
+PII_NER_PATH = EVAL_DIR / "pii_ner.jsonl"
 MANIFEST_PATH = EVAL_DIR / "manifest.json"
 
 # Precision and recall are gated only for guards that have a labelled set.
@@ -54,6 +55,23 @@ def load_manifest() -> dict:
 def cases_sha256() -> str:
     digest = hashlib.sha256(CASES_PATH.read_bytes()).hexdigest()
     return digest
+
+
+def load_pii_ner_cases() -> list[dict]:
+    """Bare-name rows scored beside the regex PII set, not inside its gate."""
+    rows = []
+    for line in PII_NER_PATH.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            rows.append(json.loads(line))
+    return rows
+
+
+def score_pii_ner(rows: list[dict]) -> dict:
+    """Regex-only rates for the NER-targeted file. The default redactor stays regex."""
+    redactor = PIIRedactor()
+    labels = [bool(row["label"]) for row in rows]
+    predicted = [bool(redactor.redact(row["text"])[1]) for row in rows]
+    return rates(labels, predicted)
 
 
 def load_cases() -> list[dict]:
@@ -386,6 +404,17 @@ def markdown_report(report: dict) -> str:
         lines.append(_rate_line(f"blind {name}", metrics, latency=False))
     for name, metrics in report.get("blind3", {}).items():
         lines.append(_rate_line(f"blind3 {name}", metrics, latency=False))
+    pii_ner = report.get("pii_ner")
+    if pii_ner:
+        lines.extend(
+            [
+                "",
+                "NER-targeted PII rows (report-only, regex redactor, not the pii gate): "
+                f"precision {pii_ner['precision']:.4f}, "
+                f"recall {pii_ner['recall']:.4f}, "
+                f"n {pii_ner['support']}.",
+            ]
+        )
     candidate = report["candidate"]["injection_stripped"]
     unlabelled = ", ".join(report["unlabelled_guards"]) or "(none)"
     lines.extend(
@@ -441,6 +470,7 @@ def main(argv: list[str] | None = None) -> int:
         print("\n".join(errors), file=sys.stderr)
         return 1
     report = score_cases(rows, threshold=threshold, repeats=repeats)
+    report["pii_ner"] = score_pii_ner(load_pii_ner_cases())
     report["pipeline_latency"] = pipeline_latency(rows, repeats=repeats)
     report["version"] = version
     report["cases_sha256"] = digest
