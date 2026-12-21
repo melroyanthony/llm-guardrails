@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterable, AsyncIterator, Iterable, Iterator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TypeGuard, cast
 
 from pydantic import BaseModel, Field
@@ -124,13 +125,40 @@ class GuardrailsPipeline:
     registry: GuardRegistry | None = None
     """Guards for this pipeline. Built-ins are used when this is omitted."""
 
+    use_ml: bool = False
+    """Load the optional ONNX stages. False does not import ``ferroguard[ml]``."""
+
+    injection_model_path: str | Path | None = None
+    """Local DeBERTa directory. Used only when ``use_ml`` is true."""
+
+    pii_model_path: str | Path | None = None
+    """Local DistilBERT directory. Used only when ``use_ml`` is true."""
+
     def __post_init__(self) -> None:
         """Reject a bad injection threshold, then fill a missing registry."""
         self.injection_threshold = _require_threshold(self.injection_threshold)
+        if not isinstance(self.use_ml, bool):
+            raise TypeError(f"use_ml must be a bool, not {type(self.use_ml).__name__}")
+        if (self.injection_model_path is not None or self.pii_model_path is not None) and (
+            not self.use_ml
+        ):
+            raise ValueError("injection_model_path and pii_model_path require use_ml=True")
+        if self.registry is not None and (
+            self.use_ml or self.injection_model_path is not None or self.pii_model_path is not None
+        ):
+            raise ValueError(
+                "use_ml applies when the pipeline builds its registry; "
+                "configure use_ml on the guards in a registry you pass"
+            )
         if self.registry is None:
             self.registry = GuardRegistry.builtins(
                 pii_allow_entities=self.pii_allow_entities,
                 pii_deny_entities=self.pii_deny_entities,
+                use_ml=self.use_ml,
+                injection_model_path=(
+                    None if self.injection_model_path is None else str(self.injection_model_path)
+                ),
+                pii_model_path=None if self.pii_model_path is None else str(self.pii_model_path),
             )
 
     def register(self, guard: Guard) -> None:

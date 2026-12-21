@@ -16,13 +16,14 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from llm_guardrails._ml_windows import MAX_LENGTH, WINDOW_BATCH, batched, content_windows
+
 MODEL_REPO = "dslim/distilbert-NER"
 MODEL_REVISION = "dfa2838a127384aabb82ed7719e16dab84c42a2a"
 MODEL_SHA256 = "4440f9fc64cd28ac75d83a38d89716f25947799640cd0e5f1f9f6e57b9c14160"
 TOKENIZER_SHA256 = "cb26b43c98e8266ae3e99c2a583cf8315d73b33a17e6b20b4df7ff1f22392d34"
 CONFIG_SHA256 = "8f9f01d47f61087197f9fa85185d4a7a6248333c15af1b221aa5e8b9b76462b5"
 ENV_MODEL_PATH = "FERROGUARD_PII_MODEL"
-MAX_LENGTH = 512
 _MISSING_EXTRA = (
     "The ONNX PII name stage needs the optional ml extra. "
     "Install it with: pip install 'ferroguard[ml]'"
@@ -49,19 +50,63 @@ class OnnxNameStage:
         self._lock = threading.Lock()
 
     def person_spans(self, text: str) -> list[tuple[int, int, str]]:
-        """Return word-bounded ``PER`` spans as ``(start, end, text)``."""
+        """Return word-bounded ``PER`` spans as ``(start, end, text)``.
+
+        Text that fits in ``MAX_LENGTH`` is one window. Longer text is cut
+        into overlapping token windows. Spans that overlap a window boundary
+        keep the longer span and drop the clipped fragment.
+        """
+        ids, tokens = _content_encoding(self._tokenizer, text)
+        if len(ids) <= MAX_LENGTH - 2:
+            return self._spans_one(text)
+        offsets = align_tokens(text, tokens)
+        if len(offsets) != len(tokens):
+            raise RuntimeError("ONNX PII tokenizer produced a mismatched token count")
+        cls_id, sep_id = _special_ids(self._tokenizer)
+        windows = content_windows(len(ids))
+        rows = [[cls_id, *ids[start:end], sep_id] for start, end in windows]
+        found: list[tuple[int, int, str]] = []
+        cursor = 0
+        for batch in batched(rows, WINDOW_BATCH):
+            meta = windows[cursor : cursor + len(batch)]
+            cursor += len(batch)
+            for (start, end), logits in zip(meta, self._run_batch(batch), strict=True):
+                labels = _labels_from_logits(self._np, logits, self._id2label)
+                window_offsets: list[tuple[int, int] | None] = [None, *offsets[start:end], None]
+                if len(labels) != len(window_offsets):
+                    raise RuntimeError("ONNX PII logits do not match the window tokens")
+                found.extend(person_spans(text, labels, window_offsets))
+        return merge_person_spans(found)
+
+    def _spans_one(self, text: str) -> list[tuple[int, int, str]]:
         tokens = list(self._tokenizer.tokenize(text))
         encoded = self._tokenizer.encode(text)
         if len(tokens) != len(encoded.ids):
             raise RuntimeError("ONNX PII tokenizer produced a mismatched token count")
-        np = self._np
-        ids = np.asarray([encoded.ids], dtype=np.int64)
-        mask = np.asarray([encoded.attention_mask], dtype=np.int64)
-        with self._lock:
-            logits = self._session.run(None, {"input_ids": ids, "attention_mask": mask})[0][0]
-        labels = _labels_from_logits(np, logits, self._id2label)
+        logits = self._run_batch([list(encoded.ids)])[0]
+        labels = _labels_from_logits(self._np, logits, self._id2label)
         offsets = align_tokens(text, tokens)
         return person_spans(text, labels, offsets)
+
+    def _run_batch(self, rows: list[list[int]]) -> list[Any]:
+        np = self._np
+        width = max(len(row) for row in rows)
+        arr = np.zeros((len(rows), width), dtype=np.int64)
+        mask = np.zeros((len(rows), width), dtype=np.int64)
+        pad_id = _pad_id(self._tokenizer)
+        for index, row in enumerate(rows):
+            arr[index, : len(row)] = row
+            mask[index, : len(row)] = 1
+            if len(row) < width:
+                arr[index, len(row) :] = pad_id
+        with self._lock:
+            logits = self._session.run(None, {"input_ids": arr, "attention_mask": mask})[0]
+        values = np.asarray(logits)
+        if values.ndim == 2:
+            values = values[None, :, :]
+        if values.ndim != 3 or values.shape[0] != len(rows):
+            raise RuntimeError("ONNX PII logits must be one token-by-label matrix per window")
+        return [values[index, : len(rows[index])] for index in range(len(rows))]
 
 
 def load_stage(model_path: str | os.PathLike[str] | None) -> OnnxNameStage:
@@ -224,6 +269,51 @@ def _download_files() -> tuple[Path, Path, Path]:
             f"to a local directory. Underlying error: {type(exc).__name__}: {message}"
         ) from exc
     return Path(model), Path(tokenizer), Path(config)
+
+
+def _content_encoding(tokenizer: Any, text: str) -> tuple[list[int], list[str]]:
+    encoded = tokenizer.encode(text, add_special_tokens=False, truncation=None)
+    tokens = list(tokenizer.tokenize(text, add_special_tokens=False, truncation=None))
+    ids = [int(token_id) for token_id in encoded.ids]
+    if len(tokens) != len(ids):
+        raise RuntimeError("ONNX PII tokenizer produced a mismatched token count")
+    return ids, tokens
+
+
+def _special_ids(tokenizer: Any) -> tuple[int, int]:
+    cls_id = tokenizer.token_to_id("[CLS]")
+    sep_id = tokenizer.token_to_id("[SEP]")
+    if cls_id is None or sep_id is None:
+        raise RuntimeError("ONNX PII tokenizer has no [CLS] or [SEP] id")
+    return int(cls_id), int(sep_id)
+
+
+def _pad_id(tokenizer: Any) -> int:
+    pad_id = tokenizer.token_to_id("[PAD]")
+    return 0 if pad_id is None else int(pad_id)
+
+
+def merge_person_spans(spans: list[tuple[int, int, str]]) -> list[tuple[int, int, str]]:
+    """Drop a span that overlaps a longer span. Equal overlaps keep the first."""
+    ordered = sorted(spans, key=lambda item: (item[0], -(item[1] - item[0]), item[1]))
+    kept: list[tuple[int, int, str]] = []
+    for span in ordered:
+        replaced = False
+        for index, existing in enumerate(kept):
+            if span[1] <= existing[0] or span[0] >= existing[1]:
+                continue
+            if (span[1] - span[0]) > (existing[1] - existing[0]):
+                kept[index] = span
+            replaced = True
+            break
+        if not replaced:
+            kept.append(span)
+    kept.sort(key=lambda item: (item[0], item[1]))
+    unique: list[tuple[int, int, str]] = []
+    for span in kept:
+        if not unique or unique[-1] != span:
+            unique.append(span)
+    return unique
 
 
 def softmax(np: Any, logits: Any) -> Any:

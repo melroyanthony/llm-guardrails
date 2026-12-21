@@ -337,8 +337,12 @@ def test_session_run_is_single_threaded():
         attention_mask = [1, 1]
 
     class _Tokenizer:
-        def encode(self, text: str) -> _Encoding:
+        def encode(self, text: str, **_kwargs: object) -> _Encoding:
+            del text
             return _Encoding()
+
+        def token_to_id(self, token: str) -> int | None:
+            return {"[CLS]": 101, "[SEP]": 102, "[PAD]": 0}.get(token)
 
     class _Session:
         def __init__(self) -> None:

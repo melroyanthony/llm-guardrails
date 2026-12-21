@@ -66,6 +66,9 @@ def test_pipeline_and_guard_signatures_match_v038():
         ("pii_allow_entities", None),
         ("pii_deny_entities", None),
         ("registry", None),
+        ("use_ml", False),
+        ("injection_model_path", None),
+        ("pii_model_path", None),
     ]
     assert _kinds(GuardrailsPipeline.pre_process) == [("text", inspect.Parameter.empty)]
     assert _kinds(GuardrailsPipeline.post_process) == [
