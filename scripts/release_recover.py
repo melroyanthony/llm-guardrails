@@ -18,6 +18,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from enum import Enum
 from pathlib import Path
 
 from release_sbom import assert_release_sbom, replacement_needed, version_of
@@ -36,6 +37,47 @@ def release_version(subject: str) -> str | None:
     return match.group(1) if match else None
 
 
+class ReleaseState(str, Enum):
+    """One observed release tag. Illegal combinations stay INVALID."""
+
+    INVALID = "invalid"
+    TAGGED = "tagged"
+    TAGGED_PUBLISHED = "tagged_published"
+    PUBLISHING = "publishing"
+    SBOM_PENDING = "sbom_pending"
+    COMPLETE = "complete"
+
+
+def classify_release_state(
+    tag: str,
+    subject: str,
+    release_exists: bool,
+    asset_count: int,
+    *,
+    pypi_succeeded: bool = False,
+    sbom_acceptable: bool = True,
+) -> ReleaseState:
+    """Return the release state for one tag. Pure: no I/O."""
+    match = TAG_RE.fullmatch(tag.strip())
+    version = release_version(subject)
+    if not match or version != match.group(1) or asset_count < 0:
+        return ReleaseState.INVALID
+    if not release_exists:
+        return ReleaseState.TAGGED_PUBLISHED if pypi_succeeded else ReleaseState.TAGGED
+    if asset_count == 0 or not sbom_acceptable:
+        return ReleaseState.SBOM_PENDING if pypi_succeeded else ReleaseState.PUBLISHING
+    return ReleaseState.COMPLETE
+
+
+def transition_release_state(state: ReleaseState, tag: str) -> dict:
+    """Map a classified state to continue, recover, or sbom."""
+    if state in {ReleaseState.TAGGED, ReleaseState.PUBLISHING}:
+        return {"action": "recover", "tag": tag.strip()}
+    if state in {ReleaseState.TAGGED_PUBLISHED, ReleaseState.SBOM_PENDING}:
+        return {"action": "sbom", "tag": tag.strip()}
+    return {"action": "continue", "tag": ""}
+
+
 def plan(
     tag: str,
     subject: str,
@@ -48,20 +90,22 @@ def plan(
     """Return sbom, recover, or continue for one tag.
 
     An unfinished release is an existing ``vX.Y.Z`` tag whose commit is the
-    matching release commit and whose GitHub Release exists. SBOM-only
-    recovery applies when PyPI already succeeded and the release has no
-    acceptable SBOM, including when the only asset is a directory-only scan.
-    That path does not build wheels. A release with an acceptable SBOM is done.
+    matching release commit. A tag with no GitHub Release is unfinished:
+    ``publish-tag`` can push the tag and fail before ``gh release create``.
+    SBOM-only recovery applies when PyPI already succeeded and the release
+    has no acceptable SBOM, including when the only asset is a directory-only
+    scan. That path does not build wheels. A release with an acceptable SBOM
+    is done.
     """
-    match = TAG_RE.fullmatch(tag.strip())
-    version = release_version(subject)
-    if match and version == match.group(1) and release_exists:
-        replace_sbom = asset_count == 0 or not sbom_acceptable
-        if replace_sbom and pypi_succeeded:
-            return {"action": "sbom", "tag": tag.strip()}
-        if asset_count == 0:
-            return {"action": "recover", "tag": tag.strip()}
-    return {"action": "continue", "tag": ""}
+    state = classify_release_state(
+        tag,
+        subject,
+        release_exists,
+        asset_count,
+        pypi_succeeded=pypi_succeeded,
+        sbom_acceptable=sbom_acceptable,
+    )
+    return transition_release_state(state, tag)
 
 
 def workflow_mode(action: str) -> str:
@@ -180,11 +224,49 @@ def upload_argv(tag: str, path: Path, repo: str) -> list[str]:
     ]
 
 
+def ensure_github_release(tag: str, repo: str, run=None) -> None:
+    """Create the GitHub Release for an existing tag. Does not create a tag."""
+    if not TAG_RE.fullmatch(tag):
+        raise SystemExit(f"refusing {tag}; expected vX.Y.Z")
+    if not REPO_RE.fullmatch(repo):
+        raise SystemExit(f"refusing repository {repo}")
+    runner = run or _run
+    viewed = runner(["gh", "release", "view", tag, "--repo", repo, "--json", "tagName"])
+    if viewed.returncode == 0:
+        return
+    detail = f"{viewed.stderr}\n{viewed.stdout}".lower()
+    if "not found" not in detail:
+        raise SystemExit(viewed.stderr.strip() or f"gh release view {tag} failed")
+    created = runner(
+        [
+            "gh",
+            "release",
+            "create",
+            tag,
+            "--repo",
+            repo,
+            "--title",
+            tag,
+            "--notes",
+            f"Release {tag}.\n\nSee CHANGELOG.md.\n",
+            "--verify-tag",
+        ]
+    )
+    if created.returncode == 0:
+        return
+    again = runner(["gh", "release", "view", tag, "--repo", repo, "--json", "tagName"])
+    if again.returncode == 0:
+        return
+    raise SystemExit((created.stderr or created.stdout or "gh release create failed").strip())
+
+
 def upload_release_asset(tag: str, path: Path, repo: str, run=None) -> list[str]:
     argv = upload_argv(tag, path, repo)
     document = json.loads(Path(path).read_text(encoding="utf-8"))
     assert_release_sbom(document, version_of(tag))
-    result = (run or _run)(argv)
+    runner = run or _run
+    ensure_github_release(tag, repo, run=runner)
+    result = runner(argv)
     if result.returncode != 0:
         raise SystemExit((result.stderr or result.stdout or "gh release upload failed").strip())
     return argv
@@ -202,6 +284,40 @@ def _json(run, argv: list[str]):
     return json.loads(result.stdout)
 
 
+def list_release_workflow_runs(repo: str, runner) -> list[dict]:
+    """Return every Release workflow run, newest first.
+
+    ``gh run list --limit 100`` can hide an older publish run. Pagination
+    keeps ``pypi_succeeded`` from going false just because the window moved.
+    """
+    pages = _json(
+        runner,
+        [
+            "gh",
+            "api",
+            "--paginate",
+            "--slurp",
+            f"repos/{repo}/actions/workflows/release.yml/runs?per_page=100",
+        ],
+    )
+    if not isinstance(pages, list):
+        raise SystemExit("release workflow run listing was not a page list")
+    listed: list[dict] = []
+    for page in pages:
+        if not isinstance(page, dict):
+            raise SystemExit("release workflow run page was not an object")
+        for item in page.get("workflow_runs") or []:
+            listed.append(
+                {
+                    "databaseId": item.get("id"),
+                    "status": item.get("status"),
+                    "conclusion": item.get("conclusion"),
+                    "headSha": item.get("head_sha"),
+                }
+            )
+    return listed
+
+
 def discover_release_runs(
     repo: str,
     runner,
@@ -214,22 +330,7 @@ def discover_release_runs(
 
     A lookup failure aborts. It does not fall through to a new tag.
     """
-    listed = _json(
-        runner,
-        [
-            "gh",
-            "run",
-            "list",
-            "--repo",
-            repo,
-            "--workflow",
-            "release.yml",
-            "--limit",
-            "100",
-            "--json",
-            "databaseId,status,conclusion,headSha",
-        ],
-    )
+    listed = list_release_workflow_runs(repo, runner)
     discovered: list[dict] = []
     for item in listed:
         if item.get("status") != "completed":
@@ -492,7 +593,7 @@ def resolve(requested: str | None = None, expect: str | None = None) -> dict:
         version = version_of(tag)
         acceptable = not replacement_needed(load_release_documents(tag, repo_name()), version)
     pypi_succeeded = False
-    if exists and (count == 0 or not acceptable):
+    if (not exists) or count == 0 or not acceptable:
         pypi_succeeded = publish_succeeded(repo_name(), tag)
     decision = plan(
         tag,
@@ -531,8 +632,14 @@ def self_test() -> None:
     replaced = plan("v0.3.1", subject, True, 1, pypi_succeeded=True, sbom_acceptable=False)
     if replaced != {"action": "sbom", "tag": "v0.3.1"}:
         raise SystemExit(f"a directory-only SBOM was left in place: {replaced}")
-    if plan("v0.3.1", subject, False, 0, pypi_succeeded=True)["action"] != "continue":
-        raise SystemExit("a missing GitHub Release was reused")
+    missing = plan("v0.3.1", subject, False, 0)
+    if missing != {"action": "recover", "tag": "v0.3.1"}:
+        raise SystemExit(f"a tag without a GitHub Release was stranded: {missing}")
+    published_missing = plan("v0.3.1", subject, False, 0, pypi_succeeded=True)
+    if published_missing != {"action": "sbom", "tag": "v0.3.1"}:
+        raise SystemExit(f"a published tag without a Release was stranded: {published_missing}")
+    if classify_release_state("v0.3.1", subject, False, 0) is not ReleaseState.TAGGED:
+        raise SystemExit("tag-without-Release was not classified as tagged")
     if plan("v0.3.1", "🔖 chore(release): v0.3.2", True, 0)["action"] != "continue":
         raise SystemExit("a mismatched release commit was reused")
     if plan("not-a-tag", subject, True, 0)["action"] != "continue":
@@ -664,6 +771,8 @@ def self_test() -> None:
         seen: list[list[str]] = []
 
         def fake(argv: list[str]) -> subprocess.CompletedProcess[str]:
+            if argv[:3] == ["gh", "release", "view"]:
+                return subprocess.CompletedProcess(argv, 0, '{"tagName":"v0.3.1"}', "")
             seen.append(argv)
             return subprocess.CompletedProcess(argv, 0, "", "")
 

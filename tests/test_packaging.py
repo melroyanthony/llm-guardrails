@@ -506,6 +506,8 @@ def test_sbom_upload_uses_explicit_repo_without_a_checkout(tmp_path, monkeypatch
     monkeypatch.chdir(work)
 
     def run(argv):
+        if argv[:3] == ["gh", "release", "view"]:
+            return subprocess.CompletedProcess(argv, 0, '{"tagName":"v0.3.1"}', "")
         return subprocess.run(  # noqa: S603
             argv,
             cwd=work,
@@ -589,15 +591,19 @@ def test_saved_sbom_upload_uses_the_action_artifact(tmp_path, monkeypatch):
 
     def run(argv):
         calls.append(list(argv))
-        if argv[:3] == ["gh", "run", "list"]:
+        if argv[:2] == ["gh", "api"] and "--paginate" in argv:
             return _completed(
                 argv,
                 [
                     {
-                        "databaseId": 42093909645,
-                        "status": "completed",
-                        "conclusion": "failure",
-                        "headSha": "27746ed",
+                        "workflow_runs": [
+                            {
+                                "id": 42093909645,
+                                "status": "completed",
+                                "conclusion": "failure",
+                                "head_sha": "27746ed",
+                            }
+                        ]
                     }
                 ],
             )
@@ -627,6 +633,8 @@ def test_saved_sbom_upload_uses_the_action_artifact(tmp_path, monkeypatch):
             dest.mkdir(parents=True, exist_ok=True)
             (dest / name).write_text(_sbom_text(), encoding="utf-8")
             return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[:3] == ["gh", "release", "view"]:
+            return subprocess.CompletedProcess(argv, 0, '{"tagName":"v0.3.1"}', "")
         if argv[:3] == ["gh", "release", "upload"]:
             return subprocess.CompletedProcess(argv, 0, "", "")
         raise AssertionError(argv)
@@ -673,14 +681,18 @@ def test_saved_sbom_missing_after_download_is_not_uploaded(tmp_path):
 
     def run(argv):
         calls.append(argv[:3])
-        if argv[:3] == ["gh", "run", "list"]:
+        if argv[:2] == ["gh", "api"] and "--paginate" in argv:
             return _completed(
                 argv,
                 [
                     {
-                        "databaseId": 42093909645,
-                        "status": "completed",
-                        "headSha": "27746ed",
+                        "workflow_runs": [
+                            {
+                                "id": 42093909645,
+                                "status": "completed",
+                                "head_sha": "27746ed",
+                            }
+                        ]
                     }
                 ],
             )
@@ -701,6 +713,8 @@ def test_saved_sbom_missing_after_download_is_not_uploaded(tmp_path):
             )
         if argv[:3] == ["gh", "run", "download"]:
             return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[:3] == ["gh", "release", "view"]:
+            return subprocess.CompletedProcess(argv, 0, '{"tagName":"v0.3.1"}', "")
         raise AssertionError(argv)
 
     try:
@@ -792,10 +806,23 @@ def test_retries_keep_same_tag_publication_and_sbom(tmp_path):
 
     def run(argv):
         calls.append(list(argv))
-        if argv[:3] == ["gh", "run", "list"]:
-            assert "headSha" in argv[argv.index("--json") + 1]
-            assert "100" in argv
-            return _completed(argv, listed)
+        if argv[:2] == ["gh", "api"] and "--paginate" in argv:
+            return _completed(
+                argv,
+                [
+                    {
+                        "workflow_runs": [
+                            {
+                                "id": item["databaseId"],
+                                "status": item["status"],
+                                "conclusion": item["conclusion"],
+                                "head_sha": item["headSha"],
+                            }
+                            for item in listed
+                        ]
+                    }
+                ],
+            )
         if argv[:3] == ["gh", "run", "view"]:
             return _completed(argv, {"jobs": jobs[argv[3]]})
         if argv[:2] == ["gh", "api"]:
@@ -807,6 +834,8 @@ def test_retries_keep_same_tag_publication_and_sbom(tmp_path):
             dest.mkdir(parents=True, exist_ok=True)
             (dest / name).write_text(_sbom_text(), encoding="utf-8")
             return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[:3] == ["gh", "release", "view"]:
+            return subprocess.CompletedProcess(argv, 0, '{"tagName":"v0.3.1"}', "")
         if argv[:3] == ["gh", "release", "upload"]:
             return subprocess.CompletedProcess(argv, 0, "", "")
         raise AssertionError(argv)
