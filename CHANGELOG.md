@@ -6,6 +6,10 @@
 
 * feat(ml): score ONNX inputs past 512 tokens with overlapping windows and optional pipeline `use_ml`
 
+### Performance
+
+* perf(pipeline): scan streaming output in tail windows and convert PII offsets in one pass
+
 ## [0.6.1](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.6.1) (2026-12-21)
 
 ### Refactor
