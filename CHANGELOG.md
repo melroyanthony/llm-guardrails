@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## [0.6.1](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.6.1) (2026-12-21)
+
+### Refactor
+
+* refactor(pii): deduplicate PII regexes into Rust core
+* refactor(release): make release recovery state machine explicit
+
 ## [0.6.0](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.6.0) (2026-12-20)
 
 ### Features
