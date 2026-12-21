@@ -234,7 +234,7 @@ class OutputValidationGuard(Guard):
             and context.stream_scan is not None
         ):
             note_window(context.stream_scan, context.stream_window, context.validation_rules)
-            return window_validation(text, context.stream_scan, context.validation_rules)
+            return window_validation(context.stream_scan, context.validation_rules)
         return self._validator.validate(text, context.validation_rules)
 
 

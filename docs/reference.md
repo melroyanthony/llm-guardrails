@@ -10,7 +10,7 @@ The public import is `llm_guardrails`. These are the entry points. Behaviour tha
 | --- | --- |
 | `pre_process(text)` | `PreProcessResult`: sanitised text, the placeholder map, the injection result, and `blocked` |
 | `post_process(text, pii_mapping=None)` | `PostProcessResult`: restored text, validation, and bias |
-| `stream_output(chunks, mode="detect")` | Detect yields one event per chunk. Holdback withholds the overlap tail until it has been scanned. The finished stream is checked in full. `pii_restore` does not run |
+| `stream_output(chunks, mode="detect")` | Detect yields one event per chunk, then a completion event with an empty chunk and the full-text check. Holdback withholds the overlap tail until it has been scanned, and does not release that tail when the final check blocks. `pii_restore` does not run |
 | `pre_process_async`, `post_process_async`, `stream_output_async` | The same results. The async methods run the sync work with `asyncio.to_thread` |
 
 `injection_threshold` is checked at construction. Outside 0 to 1, including NaN, is `ValueError`. A bool or a non-number is `TypeError`.

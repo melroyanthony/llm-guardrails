@@ -118,8 +118,8 @@ def test_required_keyword_uses_the_accumulated_text_and_does_not_stop_the_stream
         validation_rules=ValidationRules(required_keywords=["Paris"], max_length=11)
     )
     events = list(pipeline.stream_output(["The ", "capital ", "is Paris."]))
-    assert [event.chunk for event in events] == ["The ", "capital ", "is Paris."]
-    assert [event.blocked for event in events] == [False, False, False]
+    assert [event.chunk for event in events] == ["The ", "capital ", "is Paris.", ""]
+    assert [event.blocked for event in events] == [False, False, False, False]
 
     def validation_for(event):
         return next(
@@ -280,7 +280,7 @@ def test_async_source_closes_only_on_early_exit():
     async def finished() -> _AsyncSource:
         source = _AsyncSource(["one", "two"])
         found = [event.chunk async for event in pipeline.stream_output_async(source)]
-        assert found == ["one", "two"]
+        assert found == ["one", "two", ""]
         return source
 
     done = asyncio.run(finished())
@@ -314,14 +314,14 @@ def test_finished_stream_leaves_a_file_like_source_open():
     pipeline = GuardrailsPipeline()
     source = _OpenSource(["Hello ", "there"])
     events = list(pipeline.stream_output(source))
-    assert [event.chunk for event in events] == ["Hello ", "there"]
+    assert [event.chunk for event in events] == ["Hello ", "there", ""]
     assert source.closed is False
     assert source.read_more() == "usable"
 
     async def collect() -> None:
         again = _OpenSource(["Hello ", "there"])
         found = [event.chunk async for event in pipeline.stream_output_async(again)]
-        assert found == ["Hello ", "there"]
+        assert found == ["Hello ", "there", ""]
         assert again.closed is False
         assert again.read_more() == "usable"
 
@@ -346,7 +346,7 @@ def test_blocking_iterator_does_not_stall_the_event_loop():
         watcher.cancel()
         return chunks
 
-    assert asyncio.run(collect()) == ["one", "two"]
+    assert asyncio.run(collect()) == ["one", "two", ""]
     assert source.saw_loop_during_next is True
 
 

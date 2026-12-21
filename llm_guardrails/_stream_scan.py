@@ -51,6 +51,7 @@ class StreamMemory:
     required: set[str] = field(default_factory=set)
     blocked: set[str] = field(default_factory=set)
     hedges: set[str] = field(default_factory=set)
+    byte_length: int = 0
 
 
 def require_stream_mode(mode: str) -> str:
@@ -95,17 +96,15 @@ def note_window(memory: StreamMemory, window: str, rules: ValidationRules | None
             memory.blocked.add(keyword)
 
 
-def window_validation(
-    text: str, memory: StreamMemory, rules: ValidationRules | None
-) -> ValidationResult:
+def window_validation(memory: StreamMemory, rules: ValidationRules | None) -> ValidationResult:
     """Build validation for the text so far from hits remembered in tail windows.
 
-    ``max_length`` uses the UTF-8 byte length, matching the Rust validator.
-    JSON schema is left to the end-of-stream full check.
+    ``max_length`` uses ``memory.byte_length``, the UTF-8 length accumulated
+    one chunk at a time. JSON schema is left to the end-of-stream full check.
     """
     active = rules if rules is not None else ValidationRules()
     issues: list[ValidationIssue] = []
-    byte_length = len(text.encode("utf-8"))
+    byte_length = memory.byte_length
     if active.max_length is not None and byte_length > active.max_length:
         issues.append(
             ValidationIssue(

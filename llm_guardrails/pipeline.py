@@ -251,13 +251,14 @@ class GuardrailsPipeline:
         accumulated byte length. A required keyword fails until a tail window
         has contained it. Builtin validation does not stop the stream.
 
-        When the source ends, the last event's results are replaced with a
-        full-text check of the complete reply. The iterator yields the event
-        for a chunk that a guard blocks, then returns before reading the next
-        chunk. ``pii_restore`` does not run. A chunk that is not ``str``
-        raises ``TypeError``. A source is closed when a guard blocks or the
-        caller closes this generator. A stream that runs to the end leaves
-        the source open.
+        When the source ends, detect yields one more event with ``chunk=""``
+        and the full-text results. That completion event is what an
+        incremental consumer reads. A chunk event is not rewritten after it
+        is yielded. The iterator yields the event for a chunk that a guard
+        blocks, then returns before reading the next chunk. ``pii_restore``
+        does not run. A chunk that is not ``str`` raises ``TypeError``. A
+        source is closed when a guard blocks or the caller closes this
+        generator. A stream that runs to the end leaves the source open.
 
         If a guard raises mid-stream, the source is left open. That follows
         from closing the source only on a block or a consumer close.
@@ -411,6 +412,7 @@ class _OutputStream:
             raise TypeError(f"stream chunk must be str, not {type(chunk).__name__}")
         self.parts.append(chunk)
         self.received += chunk
+        self.memory.byte_length += len(chunk.encode("utf-8"))
         received = self.received
         window = tail_window(received, chunk, self.overlap)
         if self.mode == "detect":
@@ -441,30 +443,26 @@ class _OutputStream:
             return None
         received = self.received
         if self.mode == "holdback":
+            event = self._check("", self.released, received, received, complete=True)
+            if event.blocked:
+                self.last = event
+                return event
             chunk = self.held
             self.released += self.held
             self.held = ""
-            event = self._check(chunk, self.released, received, received, complete=True)
-            self.last = event
-            return event
+            released = OutputStreamEvent(
+                chunk=chunk,
+                text=self.released,
+                blocked=False,
+                results=event.results,
+            )
+            self.last = released
+            return released
         if self.last is None or self.last.blocked:
             return None
-        self.last.results = self._refresh(received)
-        return None
-
-    def _refresh(self, text: str) -> list[GuardResult]:
-        """Replace builtin stream results with a full-text check."""
-        assert self.pipeline.registry is not None
-        assert self.last is not None
-        context = self.pipeline._context()
-        refreshed: list[GuardResult] = []
-        for result in self.last.results:
-            if result.name in {"output_validation", "bias"}:
-                guard = self.pipeline.registry.get(result.name)
-                refreshed.append(guard.check(text, context=context))
-            else:
-                refreshed.append(result)
-        return refreshed
+        event = self._check("", received, received, received, complete=True)
+        self.last = event
+        return event
 
     def _check(
         self,

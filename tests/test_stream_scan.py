@@ -37,8 +37,8 @@ def test_required_keyword_split_across_chunks_is_found_at_the_end():
 def test_detect_mode_yields_each_chunk_immediately():
     pipeline = GuardrailsPipeline()
     events = list(pipeline.stream_output(["SEC", "RET"]))
-    assert [event.chunk for event in events] == ["SEC", "RET"]
-    assert [event.text for event in events] == ["SEC", "SECRET"]
+    assert [event.chunk for event in events] == ["SEC", "RET", ""]
+    assert [event.text for event in events] == ["SEC", "SECRET", "SECRET"]
 
 
 def test_holdback_releases_the_tail_only_when_the_stream_ends():
@@ -94,6 +94,52 @@ def test_stream_window_stays_bounded_until_the_final_check(monkeypatch):
     assert seen
     assert max(seen[:-1]) <= STREAM_OVERLAP + len(chunk)
     assert seen[-1] == len(chunk) * 40
+
+
+def test_incremental_consumer_sees_the_completion_check():
+    pipeline = GuardrailsPipeline(
+        validation_rules=ValidationRules(
+            json_schema={"type": "object", "required": ["ok"]},
+            check_hallucination=False,
+        )
+    )
+    seen = []
+    for event in pipeline.stream_output(['{"ok":', " true}"]):
+        seen.append((event.chunk, event.model_dump()))
+    assert [chunk for chunk, _dump in seen] == ['{"ok":', " true}", ""]
+    final = seen[-1][1]
+    validation = next(
+        result["extra"]["validation"]
+        for result in final["results"]
+        if result["name"] == "output_validation"
+    )
+    assert validation["is_valid"] is True
+
+
+def test_holdback_withholds_a_tail_that_blocks_only_on_the_final_flush():
+    from llm_guardrails.guards import Guard, GuardResult, GuardStage
+
+    class BlockOnComplete(Guard):
+        name = "block_complete"
+        stage = GuardStage.OUTPUT
+
+        def check(self, text: str, *, context: GuardContext) -> GuardResult:
+            found = context.stream_complete
+            return GuardResult(
+                name=self.name,
+                passed=not found,
+                blocks=found,
+                text=text,
+                reason="complete" if found else "",
+            )
+
+    pipeline = GuardrailsPipeline()
+    pipeline.register(BlockOnComplete())
+    events = list(pipeline.stream_output(["held tail"], mode="holdback"))
+    assert events[-1].blocked is True
+    assert events[-1].chunk == ""
+    assert events[-1].text == ""
+    assert "held tail" not in events[-1].text
 
 
 def test_finished_stream_hallucination_matches_the_full_validator():
