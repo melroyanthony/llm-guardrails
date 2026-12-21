@@ -210,6 +210,61 @@ def test_unicode_text_keeps_character_offsets(monkeypatch):
     assert redactor.restore(redacted, mapping) == text
 
 
+@pytest.mark.parametrize(
+    "prefix",
+    ["Ο ασθενής ", "患者 ", "🙂 ", "café "],
+)
+def test_multibyte_regex_spans_use_character_indices(prefix: str):
+    text = f"{prefix}alice@example.com"
+    spans = regex_spans(text)
+    start = text.index("alice@example.com")
+    assert spans == [(start, start + len("alice@example.com"), "EMAIL", "alice@example.com")]
+    assert text[spans[0][0] : spans[0][1]] == "alice@example.com"
+    byte_start = len(prefix.encode("utf-8"))
+    if byte_start != start:
+        assert spans[0][0] != byte_start
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    ["Ο ασθενής ", "患者 ", "🙂 ", "café "],
+)
+def test_multibyte_regex_wins_overlap_and_keeps_adjacent_ner(monkeypatch, prefix: str):
+    text = f"{prefix}Contact alice@example.com and Jane Doe."
+    email_start = text.index("alice@example.com")
+    email_end = email_start + len("alice@example.com")
+    jane_start = text.index("Jane Doe")
+    jane_end = jane_start + len("Jane Doe")
+    redactor = _redactor(
+        monkeypatch,
+        [
+            (email_start, email_end, "alice@example.com"),
+            (email_start, email_start + 5, "alice"),
+            (jane_start, jane_end, "Jane Doe"),
+        ],
+    )
+    redacted, mapping = redactor.redact(text)
+    assert mapping["<<EMAIL_1>>"] == "alice@example.com"
+    assert mapping["<<NAME_1>>"] == "Jane Doe"
+    assert "alice@example.com" not in redacted
+    assert "Jane Doe" not in redacted
+    assert redacted.startswith(prefix)
+    assert redactor.restore(redacted, mapping) == text
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    ["Ο ασθενής ", "患者 ", "🙂 ", "café "],
+)
+def test_multibyte_regex_only_round_trip(prefix: str):
+    text = f"{prefix}Email alice@example.com."
+    redactor = PIIRedactor()
+    redacted, mapping = redactor.redact(text)
+    assert mapping == {"<<EMAIL_1>>": "alice@example.com"}
+    assert redacted == f"{prefix}Email <<EMAIL_1>>."
+    assert redactor.restore(redacted, mapping) == text
+
+
 def test_repeated_names_get_separate_placeholders(monkeypatch):
     text = "Jane Doe met Jane Doe."
     first = text.index("Jane Doe")

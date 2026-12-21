@@ -14,6 +14,11 @@ def pii_redact_batch(
     allow_entities: list[str] | tuple[str, ...] | None = None,
     deny_entities: list[str] | tuple[str, ...] | None = None,
 ) -> list[tuple[str, dict[str, str]]]: ...
+def pii_regex_spans(
+    text: str,
+    allow_entities: list[str] | tuple[str, ...] | None = None,
+    deny_entities: list[str] | tuple[str, ...] | None = None,
+) -> list[tuple[int, int, str, str]]: ...
 def pii_restore(text: str, mapping: dict[str, str]) -> str: ...
 def pii_restore_batch(
     texts: list[str] | tuple[str, ...],

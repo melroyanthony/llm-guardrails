@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from api.body_limit import _buffer_body
@@ -48,7 +48,13 @@ def test_injection_score_matches_analyse_and_ignores_zero_width(text: str) -> No
     assert detector.score(f"\u200b{text}\ufeff") == score
 
 
+def _reject_nonstandard_json_constant(constant: str) -> object:
+    raise json.JSONDecodeError(f"Invalid JSON constant: {constant}", constant, 0)
+
+
 @given(_PLAIN)
+@example("NaN")
+@example("Infinity")
 def test_json_object_rule_follows_the_parser(text: str) -> None:
     rules = ValidationRules(
         json_schema={"type": "object", "required": ["ok"]},
@@ -56,7 +62,7 @@ def test_json_object_rule_follows_the_parser(text: str) -> None:
     )
     result = OutputValidator().validate(text, rules)
     try:
-        parsed = json.loads(text)
+        parsed = json.loads(text, parse_constant=_reject_nonstandard_json_constant)
     except json.JSONDecodeError:
         assert result.is_valid is False
         assert any("not valid JSON" in issue.message for issue in result.issues)
