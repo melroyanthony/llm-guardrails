@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.7.0](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.7.0) (2026-12-21)
+
 ### Features
 
 * feat(ml): score ONNX inputs past 512 tokens with overlapping windows and optional pipeline `use_ml`
