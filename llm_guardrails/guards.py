@@ -12,6 +12,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from llm_guardrails._stream_scan import StreamMemory, note_window, window_validation
 from llm_guardrails._threads import run_blocking
 from llm_guardrails.bias_scorer import BiasScorer
 from llm_guardrails.injection_detector import InjectionDetector, InjectionResult
@@ -34,6 +35,9 @@ class GuardContext(BaseModel):
     pii_mapping: dict[str, str] = Field(default_factory=dict)
     injection_threshold: float = Field(0.5, ge=0, le=1, strict=True)
     validation_rules: ValidationRules | None = None
+    stream_window: str | None = None
+    stream_complete: bool = False
+    stream_scan: StreamMemory | None = None
 
 
 class GuardResult(BaseModel):
@@ -212,7 +216,7 @@ class OutputValidationGuard(Guard):
 
     def check(self, text: str, *, context: GuardContext) -> GuardResult:
         """Record validation. A failure does not stop later guards."""
-        validation = self._validator.validate(text, context.validation_rules)
+        validation = self._validate(text, context)
         return GuardResult(
             name=self.name,
             passed=validation.is_valid,
@@ -221,6 +225,17 @@ class OutputValidationGuard(Guard):
             text=text,
             extra={"validation": validation},
         )
+
+    def _validate(self, text: str, context: GuardContext) -> ValidationResult:
+        """Scan the tail window during a stream, and the full text otherwise."""
+        if (
+            context.stream_window is not None
+            and not context.stream_complete
+            and context.stream_scan is not None
+        ):
+            note_window(context.stream_scan, context.stream_window, context.validation_rules)
+            return window_validation(context.stream_scan, context.validation_rules)
+        return self._validator.validate(text, context.validation_rules)
 
 
 class BiasGuard(Guard):
@@ -235,7 +250,10 @@ class BiasGuard(Guard):
 
     def check(self, text: str, *, context: GuardContext) -> GuardResult:
         """Score bias patterns. The score does not stop the pipeline."""
-        bias = self._scorer.score(text)
+        scanned = text
+        if context.stream_window is not None and not context.stream_complete:
+            scanned = context.stream_window
+        bias = self._scorer.score(scanned)
         return GuardResult(
             name=self.name,
             passed=True,

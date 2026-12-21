@@ -27,6 +27,12 @@ from typing import TypeGuard, cast
 
 from pydantic import BaseModel, Field
 
+from llm_guardrails._stream_scan import (
+    StreamMemory,
+    overlap_for,
+    require_stream_mode,
+    tail_window,
+)
 from llm_guardrails._threads import run_blocking
 from llm_guardrails.bias_scorer import BiasReport
 from llm_guardrails.guards import (
@@ -229,53 +235,64 @@ class GuardrailsPipeline:
         """Async ``post_process``. The result matches the sync call."""
         return await run_blocking(self.post_process, text, pii_mapping)
 
-    def stream_output(self, chunks: Iterable[str]) -> Iterator[OutputStreamEvent]:
+    def stream_output(
+        self, chunks: Iterable[str], *, mode: str = "detect"
+    ) -> Iterator[OutputStreamEvent]:
         """Check each chunk of model output against the output guards.
 
-        Each event's ``text`` is the concatenation of chunks so far, before
-        PII restoration. Guards see that concatenation, not the chunk alone.
-        ``max_length`` uses the accumulated length, so a later chunk can fail
-        a limit earlier chunks passed. A required keyword must appear
-        somewhere in the accumulated text. Until it does, that rule fails the
-        chunk even when a later chunk would have contained the word.
+        ``mode`` is ``detect`` or ``holdback``. Detect yields each chunk as it
+        arrives. Holdback keeps an overlap tail unreleased until the next
+        chunk or the end of the stream, and scans that tail before release.
 
-        Builtin output validation records that result and does not stop the
-        stream. The iterator yields the event for a chunk that a guard blocks
-        (``blocks`` is true and ``passed`` is false), then returns before
-        reading the next chunk. ``pii_restore`` does not run. A chunk that is
-        not ``str`` raises ``TypeError``. A source is closed when a guard
-        blocks or the caller closes this generator. A stream that runs to the
-        end leaves the source open. ``stream_output_async`` uses the same
-        rule for a plain iterator and for an async iterator.
+        Each chunk scans a tail window: the new chunk plus an overlap of
+        earlier characters. The overlap is wide enough for the builtin
+        phrases and the configured keywords, so a pattern split across the
+        chunk boundary is still inside the window. ``max_length`` uses the
+        accumulated byte length. A required keyword fails until a tail window
+        has contained it. Builtin validation does not stop the stream.
+
+        When the source ends, detect yields one more event with ``chunk=""``
+        and the full-text results. That completion event is what an
+        incremental consumer reads. A chunk event is not rewritten after it
+        is yielded. The iterator yields the event for a chunk that a guard
+        blocks, then returns before reading the next chunk. ``pii_restore``
+        does not run. A chunk that is not ``str`` raises ``TypeError``. A
+        source is closed when a guard blocks or the caller closes this
+        generator. A stream that runs to the end leaves the source open.
 
         If a guard raises mid-stream, the source is left open. That follows
         from closing the source only on a block or a consumer close.
         """
-        parts: list[str] = []
+        scan = _OutputStream(self, mode)
         iterator = iter(chunks)
         try:
             for chunk in iterator:
-                event, blocked = self._output_event(parts, chunk)
+                event = scan.push(chunk)
+                if event is None:
+                    continue
                 yield event
-                if blocked:
+                if event.blocked:
                     _close_iterator(iterator)
                     return
+            final = scan.finish()
+            if final is not None:
+                yield final
         except GeneratorExit:
             _close_iterator(iterator)
             raise
 
     async def stream_output_async(
-        self, chunks: AsyncIterable[str] | Iterable[str]
+        self, chunks: AsyncIterable[str] | Iterable[str], *, mode: str = "detect"
     ) -> AsyncIterator[OutputStreamEvent]:
         """Async ``stream_output``.
 
-        ``chunks`` may be an async iterator or a plain iterator. Chunk checks
-        use the same accumulated text as ``stream_output``: ``max_length`` is
-        the length so far, and a required keyword fails until it has appeared
-        in that text. Builtin validation does not stop the stream. A blocking
-        guard yields its event, then the iterator returns before the next
-        chunk. A chunk that is not ``str`` raises ``TypeError``, as in
-        ``stream_output``. Each plain iterator item is fetched off the event
+        ``chunks`` may be an async iterator or a plain iterator. ``mode`` is
+        the same ``detect`` or ``holdback`` choice as ``stream_output``.
+        Chunk checks use the same tail window, and the end of the stream runs
+        the full-text output checks. Builtin validation does not stop the
+        stream. A blocking guard yields its event, then the iterator returns
+        before the next chunk. A chunk that is not ``str`` raises
+        ``TypeError``. Each plain iterator item is fetched off the event
         loop. The sync stream, this plain-iterator path, and an async source
         all close the source only when a guard blocks or the caller closes
         this generator. A stream that runs to the end leaves the source open.
@@ -288,16 +305,21 @@ class GuardrailsPipeline:
         mid-stream, the source is left open. Both follow from closing the
         source only on a block or a consumer close.
         """
-        parts: list[str] = []
+        scan = _OutputStream(self, mode)
         if _is_async_iterable(chunks):
             early = False
             try:
                 async for chunk in chunks:
-                    event, blocked = await asyncio.to_thread(self._output_event, parts, chunk)
+                    event = await asyncio.to_thread(scan.push, chunk)
+                    if event is None:
+                        continue
                     yield event
-                    if blocked:
+                    if event.blocked:
                         early = True
                         return
+                final = await asyncio.to_thread(scan.finish)
+                if final is not None:
+                    yield final
             except GeneratorExit:
                 early = True
                 raise
@@ -310,31 +332,20 @@ class GuardrailsPipeline:
             while True:
                 item: str | object = await asyncio.to_thread(_next_chunk, iterator)
                 if item is _STREAM_END:
+                    final = await asyncio.to_thread(scan.finish)
+                    if final is not None:
+                        yield final
                     return
-                event, blocked = await asyncio.to_thread(self._output_event, parts, item)
+                event = await asyncio.to_thread(scan.push, item)
+                if event is None:
+                    continue
                 yield event
-                if blocked:
+                if event.blocked:
                     _close_iterator(iterator)
                     return
         except GeneratorExit:
             _close_iterator(iterator)
             raise
-
-    def _output_event(self, parts: list[str], chunk: object) -> tuple[OutputStreamEvent, bool]:
-        if not isinstance(chunk, str):
-            raise TypeError(f"stream chunk must be str, not {type(chunk).__name__}")
-        parts.append(chunk)
-        text = "".join(parts)
-        _current, results, blocked = self._run(
-            GuardStage.OUTPUT,
-            text,
-            self._context(),
-            restore=False,
-        )
-        return (
-            OutputStreamEvent(chunk=chunk, text=text, blocked=blocked, results=results),
-            blocked,
-        )
 
     def _context(self, pii_mapping: dict[str, str] | None = None) -> GuardContext:
         return GuardContext(
@@ -380,6 +391,99 @@ class GuardrailsPipeline:
                 blocked = True
                 break
         return current, results, blocked
+
+
+class _OutputStream:
+    """One streaming output scan. Detect yields every chunk. Holdback does not."""
+
+    def __init__(self, pipeline: GuardrailsPipeline, mode: str) -> None:
+        self.pipeline = pipeline
+        self.mode = require_stream_mode(mode)
+        self.overlap = overlap_for(pipeline.validation_rules)
+        self.parts: list[str] = []
+        self.received = ""
+        self.released = ""
+        self.held = ""
+        self.memory = StreamMemory()
+        self.last: OutputStreamEvent | None = None
+
+    def push(self, chunk: object) -> OutputStreamEvent | None:
+        if not isinstance(chunk, str):
+            raise TypeError(f"stream chunk must be str, not {type(chunk).__name__}")
+        self.parts.append(chunk)
+        self.received += chunk
+        self.memory.byte_length += len(chunk.encode("utf-8"))
+        received = self.received
+        window = tail_window(received, chunk, self.overlap)
+        if self.mode == "detect":
+            event = self._check(chunk, received, received, window)
+            self.last = event
+            return event
+        self.held += chunk
+        event = self._check("", self.released, received, window)
+        if event.blocked:
+            self.last = event
+            return event
+        if len(self.held) <= self.overlap:
+            return None
+        release = self.held[: len(self.held) - self.overlap]
+        self.held = self.held[len(self.held) - self.overlap :]
+        self.released += release
+        released = OutputStreamEvent(
+            chunk=release,
+            text=self.released,
+            blocked=False,
+            results=event.results,
+        )
+        self.last = released
+        return released
+
+    def finish(self) -> OutputStreamEvent | None:
+        if not self.parts:
+            return None
+        received = self.received
+        if self.mode == "holdback":
+            event = self._check("", self.released, received, received, complete=True)
+            if event.blocked:
+                self.last = event
+                return event
+            chunk = self.held
+            self.released += self.held
+            self.held = ""
+            released = OutputStreamEvent(
+                chunk=chunk,
+                text=self.released,
+                blocked=False,
+                results=event.results,
+            )
+            self.last = released
+            return released
+        if self.last is None or self.last.blocked:
+            return None
+        event = self._check("", received, received, received, complete=True)
+        self.last = event
+        return event
+
+    def _check(
+        self,
+        chunk: str,
+        shown: str,
+        received: str,
+        window: str,
+        *,
+        complete: bool = False,
+    ) -> OutputStreamEvent:
+        context = self.pipeline._context()
+        context.stream_window = None if complete else window
+        context.stream_complete = complete
+        context.stream_scan = self.memory
+        _current, results, blocked = self.pipeline._run(
+            GuardStage.OUTPUT,
+            received,
+            context,
+            restore=False,
+        )
+        return OutputStreamEvent(chunk=chunk, text=shown, blocked=blocked, results=results)
 
 
 _STREAM_END = object()

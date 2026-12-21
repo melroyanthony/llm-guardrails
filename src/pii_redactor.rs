@@ -215,9 +215,62 @@ pub fn regex_spans(
     spans
 }
 
+/// Convert UTF-8 byte offsets to character indices in one forward scan.
+///
+/// Offsets are sorted, then ``text.char_indices()`` advances once. Each
+/// offset must be a char boundary. Cost is O(N + K log K) for N bytes and
+/// K offsets, not O(K·N).
 #[cfg(any(test, feature = "python"))]
-fn char_index(text: &str, byte_offset: usize) -> usize {
-    text[..byte_offset].chars().count()
+fn char_indices_for_byte_offsets(text: &str, byte_offsets: &[usize]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..byte_offsets.len()).collect();
+    order.sort_by_key(|&index| byte_offsets[index]);
+    let mut converted = vec![0usize; byte_offsets.len()];
+    let mut chars = text.char_indices();
+    let mut next = chars.next();
+    let mut char_index = 0usize;
+    for index in order {
+        let target = byte_offsets[index];
+        assert!(
+            target <= text.len() && text.is_char_boundary(target),
+            "byte offset {target} is not a char boundary"
+        );
+        while let Some((byte, ch)) = next {
+            if byte >= target {
+                break;
+            }
+            let end = byte + ch.len_utf8();
+            assert!(end <= target, "byte offset {target} is not a char boundary");
+            char_index += 1;
+            next = chars.next();
+        }
+        converted[index] = char_index;
+    }
+    converted
+}
+
+#[cfg(feature = "python")]
+fn spans_to_char_indices(
+    text: &str,
+    spans: Vec<(usize, usize, &'static str, String)>,
+) -> Vec<(usize, usize, String, String)> {
+    let mut offsets = Vec::with_capacity(spans.len() * 2);
+    for (start, end, _, _) in &spans {
+        offsets.push(*start);
+        offsets.push(*end);
+    }
+    let chars = char_indices_for_byte_offsets(text, &offsets);
+    spans
+        .into_iter()
+        .enumerate()
+        .map(|(index, (_, _, label, matched))| {
+            (
+                chars[index * 2],
+                chars[index * 2 + 1],
+                label.to_string(),
+                matched,
+            )
+        })
+        .collect()
 }
 
 fn unknown_labels(labels: &[String]) -> Vec<String> {
@@ -349,17 +402,8 @@ pub fn pii_regex_spans(
         .map_err(pyo3::exceptions::PyValueError::new_err)?;
     let text = text.to_owned();
     Ok(py.detach(move || {
-        regex_spans(&text, allow_entities.as_deref(), deny_entities.as_deref())
-            .into_iter()
-            .map(|(start, end, label, matched)| {
-                (
-                    char_index(&text, start),
-                    char_index(&text, end),
-                    label.to_string(),
-                    matched,
-                )
-            })
-            .collect()
+        let spans = regex_spans(&text, allow_entities.as_deref(), deny_entities.as_deref());
+        spans_to_char_indices(&text, spans)
     }))
 }
 
@@ -614,15 +658,38 @@ mod tests {
         assert_eq!(matched, "alice@example.com");
         assert_eq!(&text[*start..*end], "alice@example.com");
         assert_ne!(*start, text[..*start].chars().count());
-        assert_eq!(char_index(text, *start), text[..*start].chars().count());
+        let converted = char_indices_for_byte_offsets(text, &[*start, *end]);
+        assert_eq!(converted[0], text[..*start].chars().count());
+        assert_eq!(converted[1], text[..*end].chars().count());
         assert_eq!(
             &text
                 .chars()
-                .skip(char_index(text, *start))
+                .skip(converted[0])
                 .take(matched.chars().count())
                 .collect::<String>(),
             matched
         );
+    }
+
+    #[test]
+    fn test_char_indices_match_a_naive_count_for_several_offsets() {
+        let text = "🙂 café 患者 alice@example.com and bob@example.org ΟΚ";
+        let spans = regex_spans(text, None, None);
+        assert!(spans.len() >= 2);
+        let mut offsets = Vec::new();
+        for (start, end, _, _) in &spans {
+            offsets.push(*start);
+            offsets.push(*end);
+        }
+        let converted = char_indices_for_byte_offsets(text, &offsets);
+        for (offset, char_at) in offsets.iter().zip(converted.iter()) {
+            assert_eq!(*char_at, text[..*offset].chars().count());
+        }
+        let first = &spans[0];
+        let start = text[..first.0].chars().count();
+        let end = text[..first.1].chars().count();
+        let chars: String = text.chars().skip(start).take(end - start).collect();
+        assert_eq!(chars, first.3);
     }
 
     #[test]
