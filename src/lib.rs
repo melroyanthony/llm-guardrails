@@ -13,6 +13,7 @@ pub use injection_detector::{
 };
 pub use output_validator::{validate_output, validate_output_batch};
 pub use pii_redactor::{pii_restore, pii_restore_batch, redact_text, redact_text_batch};
+pub use secrets::{redact_secrets, scan_secrets};
 
 /// Fixed case count for property tests. CI uses one seed so a failure repeats.
 #[cfg(test)]
