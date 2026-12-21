@@ -140,21 +140,31 @@ class GuardrailsPipeline:
     pii_model_path: str | Path | None = None
     """Local DistilBERT directory. Used only when ``use_ml`` is true."""
 
+    redact_output: bool = False
+    """Redact PII and secrets in model output. Off leaves restore unchanged."""
+
     def __post_init__(self) -> None:
         """Reject a bad injection threshold, then fill a missing registry."""
         self.injection_threshold = _require_threshold(self.injection_threshold)
         if not isinstance(self.use_ml, bool):
             raise TypeError(f"use_ml must be a bool, not {type(self.use_ml).__name__}")
+        if not isinstance(self.redact_output, bool):
+            raise TypeError(
+                f"redact_output must be a bool, not {type(self.redact_output).__name__}"
+            )
         if (self.injection_model_path is not None or self.pii_model_path is not None) and (
             not self.use_ml
         ):
             raise ValueError("injection_model_path and pii_model_path require use_ml=True")
         if self.registry is not None and (
-            self.use_ml or self.injection_model_path is not None or self.pii_model_path is not None
+            self.use_ml
+            or self.redact_output
+            or self.injection_model_path is not None
+            or self.pii_model_path is not None
         ):
             raise ValueError(
-                "use_ml applies when the pipeline builds its registry; "
-                "configure use_ml on the guards in a registry you pass"
+                "use_ml and redact_output apply when the pipeline builds its registry; "
+                "configure those guards in a registry you pass"
             )
         if self.registry is None:
             self.registry = GuardRegistry.builtins(
@@ -165,6 +175,7 @@ class GuardrailsPipeline:
                     None if self.injection_model_path is None else str(self.injection_model_path)
                 ),
                 pii_model_path=None if self.pii_model_path is None else str(self.pii_model_path),
+                redact_output=self.redact_output,
             )
 
     def register(self, guard: Guard) -> None:

@@ -117,6 +117,7 @@ class GuardRegistry:
         use_ml: bool = False,
         injection_model_path: str | None = None,
         pii_model_path: str | None = None,
+        redact_output: bool = False,
     ) -> GuardRegistry:
         """Build the PII, injection, validation, and bias guards, plus PII restore.
 
@@ -128,6 +129,8 @@ class GuardRegistry:
             raise TypeError(f"use_ml must be a bool, not {type(use_ml).__name__}")
         if (injection_model_path is not None or pii_model_path is not None) and not use_ml:
             raise ValueError("injection_model_path and pii_model_path require use_ml=True")
+        if not isinstance(redact_output, bool):
+            raise TypeError(f"redact_output must be a bool, not {type(redact_output).__name__}")
         registry = cls()
         registry.register(
             PiiGuard(
@@ -140,6 +143,8 @@ class GuardRegistry:
         registry.register(InjectionGuard(use_ml=use_ml, model_path=injection_model_path))
         registry.register(OutputValidationGuard())
         registry.register(BiasGuard())
+        if redact_output:
+            registry.register(OutputRedactGuard())
         registry.register(PiiRestoreGuard())
         return registry
 
@@ -261,6 +266,27 @@ class BiasGuard(Guard):
             score=bias.score,
             text=text,
             extra={"bias": bias},
+        )
+
+
+class OutputRedactGuard(Guard):
+    """Redact PII and secrets in model output. Placeholders are left for restore."""
+
+    name = "output_redact"
+    stage = GuardStage.OUTPUT
+
+    def check(self, text: str, *, context: GuardContext) -> GuardResult:
+        """Redact leaked PII and secrets. The input placeholder map is unchanged."""
+        from llm_guardrails.secrets import redact_secrets
+
+        redacted, pii_mapping = PIIRedactor().redact(text)
+        redacted, secret_mapping = redact_secrets(redacted)
+        return GuardResult(
+            name=self.name,
+            passed=True,
+            blocks=False,
+            text=redacted,
+            extra={"pii_mapping": pii_mapping, "secret_mapping": secret_mapping},
         )
 
 

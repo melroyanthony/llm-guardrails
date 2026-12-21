@@ -1,0 +1,97 @@
+"""Secret scanning and opt-in output redaction."""
+
+from __future__ import annotations
+
+import pytest
+
+from llm_guardrails.guards import GuardRegistry
+from llm_guardrails.pipeline import GuardrailsPipeline
+from llm_guardrails.secrets import redact_secrets, scan_secrets
+
+AWS_KEY = "AKIAIOSFODNN7EXAMPLE"
+GITHUB_TOKEN = "ghp_" + ("a" * 36)
+JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature"
+
+
+def test_structured_secrets_are_detected():
+    text = " ".join(
+        [
+            AWS_KEY,
+            GITHUB_TOKEN,
+            JWT,
+            "sk-abcdefghijklmnopqrstuvwxyz",
+            "sk-ant-abcdefghijklmnopqrstuvwxyz",
+            "xai-abcdefghijklmnopqrstuvwxyz",
+            "sk_live_abcdefghijklmnopqrstuv",
+            "xoxb-1234567890-abcdef",
+            "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----",
+        ]
+    )
+    labels = {label for _start, _end, label, _matched in scan_secrets(text)}
+    assert labels >= {
+        "AWS_KEY",
+        "GITHUB_TOKEN",
+        "JWT",
+        "OPENAI_KEY",
+        "ANTHROPIC_KEY",
+        "XAI_KEY",
+        "STRIPE_KEY",
+        "SLACK_TOKEN",
+        "PRIVATE_KEY",
+    }
+
+
+def test_false_positive_traps_are_not_secrets():
+    traps = [
+        "550e8400-e29b-41d4-a716-446655440000",
+        "356a192b7913b04c54574d18c28d46e6395428ab",
+        "Please summarise the quarterly report.",
+        "aGVsbG8gd29ybGQhISEh",
+        'api_key = "aaaaaaaaaaaaaaaaaaaa"',
+    ]
+    assert all(scan_secrets(trap) == [] for trap in traps)
+
+
+def test_default_pipeline_restores_placeholders_and_leaves_secrets():
+    pipeline = GuardrailsPipeline()
+    pre = pipeline.pre_process("Email alice@example.com")
+    post = pipeline.post_process(f"{pre.sanitised_text} {AWS_KEY}", pre.pii_mapping)
+    assert "alice@example.com" in post.final_text
+    assert AWS_KEY in post.final_text
+    assert "output_redact" not in pipeline.registry.names()
+
+
+def test_output_redaction_removes_secrets_and_still_restores_placeholders():
+    pipeline = GuardrailsPipeline(redact_output=True)
+    pre = pipeline.pre_process("Email alice@example.com")
+    post = pipeline.post_process(f"{pre.sanitised_text} {AWS_KEY}", pre.pii_mapping)
+    assert "alice@example.com" in post.final_text
+    assert AWS_KEY not in post.final_text
+    assert "<<AWS_KEY_1>>" in post.final_text
+    assert pipeline.registry.names()[-2:] == ["output_redact", "pii_restore"]
+
+
+def test_output_redaction_redacts_leaked_email_before_restore():
+    pipeline = GuardrailsPipeline(redact_output=True)
+    pre = pipeline.pre_process("Email alice@example.com")
+    post = pipeline.post_process(
+        f"{pre.sanitised_text} also bob@example.com",
+        pre.pii_mapping,
+    )
+    assert "alice@example.com" in post.final_text
+    assert "bob@example.com" not in post.final_text
+
+
+def test_redact_output_rejects_a_non_bool_and_a_custom_registry():
+    with pytest.raises(TypeError, match="redact_output"):
+        GuardrailsPipeline(redact_output=1)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="redact_output"):
+        GuardRegistry.builtins(redact_output="yes")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="redact_output"):
+        GuardrailsPipeline(redact_output=True, registry=GuardRegistry())
+
+
+def test_redact_secrets_replaces_the_aws_key():
+    redacted, mapping = redact_secrets(f"key {AWS_KEY}")
+    assert AWS_KEY not in redacted
+    assert mapping["<<AWS_KEY_1>>"] == AWS_KEY

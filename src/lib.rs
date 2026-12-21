@@ -4,6 +4,7 @@ mod output_validator;
 mod pii_redactor;
 #[cfg(feature = "python")]
 mod pybatch;
+mod secrets;
 
 pub use bias_scorer::{bias_score, bias_score_batch};
 pub use injection_detector::{
@@ -37,6 +38,8 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pii_redactor::pii_regex_spans, m)?)?;
     m.add_function(wrap_pyfunction!(pii_redactor::pii_restore_py, m)?)?;
     m.add_function(wrap_pyfunction!(pii_redactor::pii_restore_batch_py, m)?)?;
+    m.add_function(wrap_pyfunction!(secrets::secrets_scan, m)?)?;
+    m.add_function(wrap_pyfunction!(secrets::secrets_redact, m)?)?;
     m.add_function(wrap_pyfunction!(injection_detector::injection_score_py, m)?)?;
     m.add_function(wrap_pyfunction!(
         injection_detector::injection_score_batch_py,

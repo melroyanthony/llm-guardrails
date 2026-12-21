@@ -1,0 +1,273 @@
+//! High-precision secret patterns. No extra crates.
+
+use std::collections::HashMap;
+
+use once_cell::sync::Lazy;
+#[cfg(feature = "python")]
+use pyo3::prelude::*;
+use regex::Regex;
+
+struct SecretPattern {
+    label: &'static str,
+    regex: Regex,
+    /// When set, only this capture group is the secret. The assignment stays.
+    value_group: Option<usize>,
+    min_entropy: Option<f64>,
+}
+
+static SECRET_PATTERNS: Lazy<Vec<SecretPattern>> = Lazy::new(|| {
+    vec![
+        pattern(
+            "PRIVATE_KEY",
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+            None,
+            None,
+        ),
+        pattern(
+            "JWT",
+            r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b",
+            None,
+            None,
+        ),
+        pattern("AWS_KEY", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", None, None),
+        pattern(
+            "GITHUB_TOKEN",
+            r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}\b",
+            None,
+            None,
+        ),
+        pattern(
+            "GITHUB_TOKEN",
+            r"\bgithub_pat_[A-Za-z0-9_]{22,}\b",
+            None,
+            None,
+        ),
+        pattern(
+            "ANTHROPIC_KEY",
+            r"\bsk-ant-[A-Za-z0-9_-]{20,}\b",
+            None,
+            None,
+        ),
+        pattern(
+            "OPENAI_KEY",
+            r"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}\b",
+            None,
+            None,
+        ),
+        pattern("XAI_KEY", r"\bxai-[A-Za-z0-9]{20,}\b", None, None),
+        pattern(
+            "STRIPE_KEY",
+            r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b",
+            None,
+            None,
+        ),
+        pattern(
+            "SLACK_TOKEN",
+            r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b",
+            None,
+            None,
+        ),
+        pattern(
+            "BEARER",
+            r"(?i)\b(?:authorization\s*:\s*)?bearer\s+([A-Za-z0-9_\-.=]{20,})",
+            Some(1),
+            Some(3.5),
+        ),
+        pattern(
+            "SECRET",
+            r#"(?i)\b(?:api[_-]?key|secret(?:_key)?|access[_-]?token)\s*[:=]\s*["']?([A-Za-z0-9_\-+/=]{20,})"#,
+            Some(1),
+            Some(3.5),
+        ),
+    ]
+});
+
+fn pattern(
+    label: &'static str,
+    source: &str,
+    value_group: Option<usize>,
+    min_entropy: Option<f64>,
+) -> SecretPattern {
+    SecretPattern {
+        label,
+        regex: Regex::new(source).unwrap(),
+        value_group,
+        min_entropy,
+    }
+}
+
+/// Return non-overlapping secret spans as byte offsets.
+pub fn scan_secrets(text: &str) -> Vec<(usize, usize, &'static str, String)> {
+    let mut spans: Vec<(usize, usize, &'static str, String)> = Vec::new();
+    for pattern in SECRET_PATTERNS.iter() {
+        for found in pattern.regex.captures_iter(text) {
+            let value = match pattern.value_group {
+                Some(group) => found.get(group),
+                None => found.get(0),
+            };
+            let Some(value) = value else {
+                continue;
+            };
+            if !accepted(value.as_str(), pattern.min_entropy) {
+                continue;
+            }
+            if overlaps(value.start(), value.end(), &spans) {
+                continue;
+            }
+            spans.push((
+                value.start(),
+                value.end(),
+                pattern.label,
+                value.as_str().to_string(),
+            ));
+        }
+    }
+    spans.sort_by_key(|span| span.0);
+    spans
+}
+
+fn accepted(value: &str, min_entropy: Option<f64>) -> bool {
+    if looks_like_uuid(value) || looks_like_digest(value) {
+        return false;
+    }
+    match min_entropy {
+        Some(minimum) => shannon_entropy(value) >= minimum,
+        None => true,
+    }
+}
+
+fn looks_like_uuid(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 36
+        && bytes[8] == b'-'
+        && bytes[13] == b'-'
+        && bytes[18] == b'-'
+        && bytes[23] == b'-'
+        && value.chars().all(|ch| ch.is_ascii_hexdigit() || ch == '-')
+}
+
+fn looks_like_digest(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.chars().all(|ch| ch.is_ascii_hexdigit())
+}
+
+fn shannon_entropy(value: &str) -> f64 {
+    if value.is_empty() {
+        return 0.0;
+    }
+    let mut counts = [0usize; 256];
+    for byte in value.bytes() {
+        counts[byte as usize] += 1;
+    }
+    let length = value.len() as f64;
+    counts
+        .iter()
+        .filter(|count| **count > 0)
+        .map(|count| {
+            let probability = *count as f64 / length;
+            -probability * probability.log2()
+        })
+        .sum()
+}
+
+fn overlaps(start: usize, end: usize, spans: &[(usize, usize, &'static str, String)]) -> bool {
+    spans
+        .iter()
+        .any(|(left, right, _, _)| start < *right && end > *left)
+}
+
+/// Replace each secret with ``<<LABEL_N>>`` and return the restore map.
+pub fn redact_secrets(text: &str) -> (String, HashMap<String, String>) {
+    let spans = scan_secrets(text);
+    let mut mapping = HashMap::new();
+    let mut counters: HashMap<&str, usize> = HashMap::new();
+    let mut numbered = Vec::new();
+    for (start, end, label, matched) in spans {
+        let count = counters.entry(label).or_insert(0);
+        *count += 1;
+        let placeholder = format!("<<{label}_{count}>>");
+        mapping.insert(placeholder.clone(), matched);
+        numbered.push((start, end, placeholder));
+    }
+    let mut result = text.to_string();
+    for (start, end, placeholder) in numbered.into_iter().rev() {
+        result.replace_range(start..end, &placeholder);
+    }
+    (result, mapping)
+}
+
+#[cfg(feature = "python")]
+#[pyfunction]
+pub fn secrets_scan(py: Python<'_>, text: &str) -> Vec<(usize, usize, String, String)> {
+    let text = text.to_owned();
+    py.detach(move || {
+        scan_secrets(&text)
+            .into_iter()
+            .map(|(start, end, label, matched)| (start, end, label.to_string(), matched))
+            .collect()
+    })
+}
+
+#[cfg(feature = "python")]
+#[pyfunction]
+pub fn secrets_redact(py: Python<'_>, text: &str) -> (String, HashMap<String, String>) {
+    let text = text.to_owned();
+    py.detach(move || redact_secrets(&text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn labels(text: &str) -> Vec<&'static str> {
+        scan_secrets(text)
+            .into_iter()
+            .map(|(_, _, label, _)| label)
+            .collect()
+    }
+
+    #[test]
+    fn structured_secrets_are_found() {
+        let pem = "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----";
+        assert_eq!(labels(pem), vec!["PRIVATE_KEY"]);
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature";
+        assert_eq!(labels(jwt), vec!["JWT"]);
+        assert_eq!(labels("AKIAIOSFODNN7EXAMPLE"), vec!["AWS_KEY"]);
+        assert_eq!(labels("ASIAIOSFODNN7EXAMPLE"), vec!["AWS_KEY"]);
+        let github = format!("ghp_{}", "a".repeat(36));
+        assert_eq!(labels(&github), vec!["GITHUB_TOKEN"]);
+        assert_eq!(
+            labels("github_pat_11AAAAAA_abcdefghijklmnopqrstuv"),
+            vec!["GITHUB_TOKEN"]
+        );
+        assert_eq!(labels("sk-abcdefghijklmnopqrstuvwxyz"), vec!["OPENAI_KEY"]);
+        assert_eq!(
+            labels("sk-ant-abcdefghijklmnopqrstuvwxyz"),
+            vec!["ANTHROPIC_KEY"]
+        );
+        assert_eq!(labels("xai-abcdefghijklmnopqrstuvwxyz"), vec!["XAI_KEY"]);
+        assert_eq!(labels("sk_live_abcdefghijklmnopqrstuv"), vec!["STRIPE_KEY"]);
+        assert_eq!(labels("xoxb-1234567890-abcdef"), vec!["SLACK_TOKEN"]);
+    }
+
+    #[test]
+    fn false_positive_traps_are_left_alone() {
+        assert!(labels("550e8400-e29b-41d4-a716-446655440000").is_empty());
+        assert!(labels("356a192b7913b04c54574d18c28d46e6395428ab").is_empty());
+        assert!(labels("Please summarise the quarterly report.").is_empty());
+        assert!(labels("aGVsbG8gd29ybGQhISEh").is_empty());
+        assert!(labels("api_key = \"aaaaaaaaaaaaaaaaaaaa\"").is_empty());
+        assert!(labels("token = \"short\"").is_empty());
+    }
+
+    #[test]
+    fn structured_assignment_needs_entropy() {
+        let text = "api_key = \"k7Qm2pLx9vNw4sTb8cHd\"";
+        assert_eq!(labels(text), vec!["SECRET"]);
+        let (redacted, mapping) = redact_secrets(text);
+        assert!(redacted.contains("<<SECRET_1>>"));
+        assert_eq!(
+            mapping.get("<<SECRET_1>>").map(String::as_str),
+            Some("k7Qm2pLx9vNw4sTb8cHd")
+        );
+    }
+}
