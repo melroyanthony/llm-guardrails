@@ -6,28 +6,16 @@ high-performance regex-based PII detection.
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
-from llm_guardrails._core import pii_redact, pii_redact_batch, pii_restore, pii_restore_batch
+from llm_guardrails._core import (
+    pii_redact,
+    pii_redact_batch,
+    pii_regex_spans,
+    pii_restore,
+    pii_restore_batch,
+)
 from llm_guardrails._threads import run_blocking
-
-_PII_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("SSN", re.compile(r"\b\d{3}-\d{2}-\d{4}\b")),
-    ("CREDIT_CARD", re.compile(r"\b(?:\d[ -]*?){13,19}\b")),
-    ("EMAIL", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
-    ("PHONE", re.compile(r"(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b")),
-    (
-        "IP_ADDRESS",
-        re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\b"),
-    ),
-    ("DATE_OF_BIRTH", re.compile(r"\b\d{1,2}[/\-]\d{1,2}[/\-]\d{2,4}\b")),
-    ("NAME", re.compile(r"\b[A-Z][a-z]{1,}\s[A-Z][a-z]{1,}\b")),
-)
-_NAME_CONTEXT = re.compile(
-    r"(?i:\b(?:name|named|patient|mr|mrs|miss)\b)|(?i:\b(?:ms|dr))\.(?:\s|$)|(?i:\b(?:ms|dr))\s+[A-Z]"
-)
-_DOB_CONTEXT = re.compile(r"(?i)\b(?:born|birth|dob|d\.o\.b)\b")
 
 
 class PIIRedactor:
@@ -161,34 +149,6 @@ def _label_enabled(
     return label in {item.strip().upper() for item in allow}
 
 
-def _luhn_valid(value: str) -> bool:
-    digits = [int(char) for char in value if char.isdigit()]
-    if not 13 <= len(digits) <= 19:
-        return False
-    total = 0
-    for index, digit in enumerate(reversed(digits)):
-        if index % 2 == 1:
-            digit *= 2
-            if digit > 9:
-                digit -= 9
-        total += digit
-    return total % 10 == 0
-
-
-def _ssn_valid(value: str) -> bool:
-    parts = value.split("-")
-    if len(parts) != 3:
-        return False
-    area, group, serial = parts
-    return not (area in {"000", "666"} or area.startswith("9") or group == "00" or serial == "0000")
-
-
-def _has_context(text: str, start: int, end: int, pattern: re.Pattern[str]) -> bool:
-    before = text[max(0, start - 80) : start]
-    after = text[end : min(len(text), end + 24)]
-    return pattern.search(before) is not None or pattern.search(after) is not None
-
-
 def _overlaps(start: int, end: int, spans: list[tuple[int, int, str, str]]) -> bool:
     return any(not (end <= left or start >= right) for left, right, _label, _text in spans)
 
@@ -200,36 +160,10 @@ def regex_spans(
 ) -> list[tuple[int, int, str, str]]:
     """Return accepted regex spans as ``(start, end, label, text)``.
 
-    A later label does not take a span that overlaps an earlier accepted one.
-    That matches the Rust redactor, which replaces each label before the next
-    pattern runs.
+    Indices are Python ``str`` character offsets. Detection stays in the
+    Rust core so the regex-only and ONNX paths share one pattern set.
     """
-    spans: list[tuple[int, int, str, str]] = []
-    for label, pattern in _PII_PATTERNS:
-        if not _label_enabled(label, allow, deny):
-            continue
-        for found in pattern.finditer(text):
-            start, end = found.start(), found.end()
-            matched = found.group()
-            if matched.startswith("<<") and matched.endswith(">>"):
-                continue
-            if _overlaps(start, end, spans):
-                continue
-            if label == "CREDIT_CARD" and not _luhn_valid(matched):
-                continue
-            if label == "SSN" and not _ssn_valid(matched):
-                continue
-            if label == "PHONE" and (
-                (start > 0 and text[start - 1].isdigit())
-                or (end < len(text) and text[end].isdigit())
-            ):
-                continue
-            if label == "NAME" and not _has_context(text, start, end, _NAME_CONTEXT):
-                continue
-            if label == "DATE_OF_BIRTH" and not _has_context(text, start, end, _DOB_CONTEXT):
-                continue
-            spans.append((start, end, label, matched))
-    return spans
+    return pii_regex_spans(text, allow, deny)
 
 
 def _redact_with_names(
@@ -249,14 +183,11 @@ def _redact_with_names(
     counters: dict[str, int] = {}
     mapping: dict[str, str] = {}
     numbered: list[tuple[int, int, str]] = []
-    for label, _pattern in _PII_PATTERNS:
-        for start, end, span_label, matched in regex_only:
-            if span_label != label:
-                continue
-            counters[label] = counters.get(label, 0) + 1
-            placeholder = f"<<{label}_{counters[label]}>>"
-            mapping[placeholder] = matched
-            numbered.append((start, end, placeholder))
+    for start, end, label, matched in regex_only:
+        counters[label] = counters.get(label, 0) + 1
+        placeholder = f"<<{label}_{counters[label]}>>"
+        mapping[placeholder] = matched
+        numbered.append((start, end, placeholder))
     name_count = counters.get("NAME", 0)
     ner_names = [span for span in spans if span not in regex_only]
     ner_names.sort(key=lambda item: (item[0], item[1]))

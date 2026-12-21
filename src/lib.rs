@@ -34,6 +34,7 @@ use pyo3::prelude::*;
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pii_redactor::pii_redact, m)?)?;
     m.add_function(wrap_pyfunction!(pii_redactor::pii_redact_batch, m)?)?;
+    m.add_function(wrap_pyfunction!(pii_redactor::pii_regex_spans, m)?)?;
     m.add_function(wrap_pyfunction!(pii_redactor::pii_restore_py, m)?)?;
     m.add_function(wrap_pyfunction!(pii_redactor::pii_restore_batch_py, m)?)?;
     m.add_function(wrap_pyfunction!(injection_detector::injection_score_py, m)?)?;

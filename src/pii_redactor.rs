@@ -168,6 +168,58 @@ fn match_accepted(label: &str, matched: &str, text: &str, start: usize, end: usi
     }
 }
 
+#[cfg(any(test, feature = "python"))]
+fn spans_overlap(start: usize, end: usize, spans: &[(usize, usize, &'static str, String)]) -> bool {
+    spans
+        .iter()
+        .any(|(left, right, _, _)| !(end <= *left || start >= *right))
+}
+
+/// Accepted regex spans on the original text, as UTF-8 byte offsets.
+///
+/// A later label does not take a span that overlaps an earlier accepted one.
+/// That matches `redact_text`, which replaces each label before the next
+/// pattern runs.
+#[cfg(any(test, feature = "python"))]
+pub fn regex_spans(
+    text: &str,
+    allow_entities: Option<&[String]>,
+    deny_entities: Option<&[String]>,
+) -> Vec<(usize, usize, &'static str, String)> {
+    let allow = normalised_labels(allow_entities);
+    let deny = normalised_labels(deny_entities);
+    let mut spans = Vec::new();
+    for pattern in PII_PATTERNS.iter() {
+        if !entity_enabled(pattern.label, &allow, &deny) {
+            continue;
+        }
+        for found in pattern.regex.find_iter(text) {
+            let matched = found.as_str();
+            if matched.starts_with("<<") && matched.ends_with(">>") {
+                continue;
+            }
+            if spans_overlap(found.start(), found.end(), &spans) {
+                continue;
+            }
+            if !match_accepted(pattern.label, matched, text, found.start(), found.end()) {
+                continue;
+            }
+            spans.push((
+                found.start(),
+                found.end(),
+                pattern.label,
+                matched.to_string(),
+            ));
+        }
+    }
+    spans
+}
+
+#[cfg(any(test, feature = "python"))]
+fn char_index(text: &str, byte_offset: usize) -> usize {
+    text[..byte_offset].chars().count()
+}
+
 fn unknown_labels(labels: &[String]) -> Vec<String> {
     labels
         .iter()
@@ -278,6 +330,37 @@ pub fn pii_redact(
         .map_err(pyo3::exceptions::PyValueError::new_err)?;
     let text = text.to_owned();
     Ok(py.detach(move || redact_text(&text, allow_entities.as_deref(), deny_entities.as_deref())))
+}
+
+/// Regex spans as Python ``str`` character indices.
+///
+/// The regex crate reports UTF-8 byte offsets. The ONNX name stage reports
+/// character indices, so this converts before the two lists are merged.
+#[cfg(feature = "python")]
+#[pyfunction]
+#[pyo3(signature = (text, allow_entities=None, deny_entities=None))]
+pub fn pii_regex_spans(
+    py: Python<'_>,
+    text: &str,
+    allow_entities: Option<Vec<String>>,
+    deny_entities: Option<Vec<String>>,
+) -> PyResult<Vec<(usize, usize, String, String)>> {
+    validate_entity_lists(allow_entities.as_deref(), deny_entities.as_deref())
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
+    let text = text.to_owned();
+    Ok(py.detach(move || {
+        regex_spans(&text, allow_entities.as_deref(), deny_entities.as_deref())
+            .into_iter()
+            .map(|(start, end, label, matched)| {
+                (
+                    char_index(&text, start),
+                    char_index(&text, end),
+                    label.to_string(),
+                    matched,
+                )
+            })
+            .collect()
+    }))
 }
 
 #[cfg(feature = "python")]
@@ -519,6 +602,27 @@ mod tests {
     fn test_empty_allow_entities_is_rejected() {
         let error = allow_list_error(Some(&[])).expect("empty allow list");
         assert!(error.contains("allow_entities"));
+    }
+
+    #[test]
+    fn test_regex_spans_convert_multibyte_offsets_to_char_indices() {
+        let text = "🙂 café 患者 alice@example.com ΟΚ";
+        let spans = regex_spans(text, None, None);
+        assert_eq!(spans.len(), 1);
+        let (start, end, label, matched) = &spans[0];
+        assert_eq!(*label, "EMAIL");
+        assert_eq!(matched, "alice@example.com");
+        assert_eq!(&text[*start..*end], "alice@example.com");
+        assert_ne!(*start, text[..*start].chars().count());
+        assert_eq!(char_index(text, *start), text[..*start].chars().count());
+        assert_eq!(
+            &text
+                .chars()
+                .skip(char_index(text, *start))
+                .take(matched.chars().count())
+                .collect::<String>(),
+            matched
+        );
     }
 
     #[test]
