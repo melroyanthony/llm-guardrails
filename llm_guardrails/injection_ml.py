@@ -15,12 +15,13 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from llm_guardrails._ml_windows import MAX_LENGTH, WINDOW_BATCH, batched, content_windows
+
 MODEL_REPO = "protectai/deberta-v3-base-prompt-injection-v2"
 MODEL_REVISION = "90c9989b1a342275dd0d1a95aad283c04e075671"
 MODEL_SHA256 = "f0ea7f239f765aedbde7c9e163a7cb38a79c5b8853d3f76db5152172047b228c"
 TOKENIZER_SHA256 = "752fe5f0d5678ad563e1bd2ecc1ddf7a3ba7e2024d0ac1dba1a72975e26dff2f"
 ENV_MODEL_PATH = "FERROGUARD_INJECTION_MODEL"
-MAX_LENGTH = 512
 _MISSING_EXTRA = (
     "The ONNX prompt-injection stage needs the optional ml extra. "
     "Install it with: pip install 'ferroguard[ml]'"
@@ -39,14 +40,39 @@ class OnnxInjectionStage:
         self._lock = threading.Lock()
 
     def score(self, text: str) -> float:
-        """Return the injection-class probability in ``[0.0, 1.0]``."""
-        encoded = self._tokenizer.encode(text)
+        """Return the injection-class probability in ``[0.0, 1.0]``.
+
+        Text that fits in ``MAX_LENGTH`` is one window, encoded as before.
+        Longer text is scored on overlapping token windows, ``WINDOW_BATCH``
+        at a time, and the result is the maximum window score.
+        """
+        ids = _content_ids(self._tokenizer, text)
+        if len(ids) <= MAX_LENGTH - 2:
+            encoded = self._tokenizer.encode(text)
+            return self._score_rows([list(encoded.ids)])
+        cls_id, sep_id = _special_ids(self._tokenizer)
+        rows = [[cls_id, *ids[start:end], sep_id] for start, end in content_windows(len(ids))]
+        return self._score_rows(rows)
+
+    def _score_rows(self, rows: list[list[int]]) -> float:
+        scores: list[float] = []
         np = self._np
-        ids = np.asarray([encoded.ids], dtype=np.int64)
-        mask = np.asarray([encoded.attention_mask], dtype=np.int64)
-        with self._lock:
-            logits = self._session.run(None, {"input_ids": ids, "attention_mask": mask})[0]
-        return _injection_probability(np, logits)
+        pad_id = _pad_id(self._tokenizer)
+        for batch in batched(rows, WINDOW_BATCH):
+            width = max(len(row) for row in batch)
+            arr = np.zeros((len(batch), width), dtype=np.int64)
+            mask = np.zeros((len(batch), width), dtype=np.int64)
+            for index, row in enumerate(batch):
+                arr[index, : len(row)] = row
+                mask[index, : len(row)] = 1
+                if len(row) < width:
+                    arr[index, len(row) :] = pad_id
+            with self._lock:
+                logits = self._session.run(None, {"input_ids": arr, "attention_mask": mask})[0]
+            scores.extend(_batch_probabilities(np, logits, len(batch)))
+        if not scores:
+            raise RuntimeError("ONNX injection stage produced no windows")
+        return max(scores)
 
 
 def load_stage(model_path: str | os.PathLike[str] | None) -> OnnxInjectionStage:
@@ -197,6 +223,35 @@ def _download_files() -> tuple[Path, Path]:
             f"to a local directory. Underlying error: {type(exc).__name__}: {message}"
         ) from exc
     return Path(model), Path(tokenizer)
+
+
+def _content_ids(tokenizer: Any, text: str) -> list[int]:
+    encoded = tokenizer.encode(text, add_special_tokens=False, truncation=None)
+    return [int(token_id) for token_id in encoded.ids]
+
+
+def _special_ids(tokenizer: Any) -> tuple[int, int]:
+    cls_id = tokenizer.token_to_id("[CLS]")
+    sep_id = tokenizer.token_to_id("[SEP]")
+    if cls_id is None or sep_id is None:
+        raise RuntimeError("ONNX injection tokenizer has no [CLS] or [SEP] id")
+    return int(cls_id), int(sep_id)
+
+
+def _pad_id(tokenizer: Any) -> int:
+    pad_id = tokenizer.token_to_id("[PAD]")
+    return 0 if pad_id is None else int(pad_id)
+
+
+def _batch_probabilities(np: Any, logits: Any, batch: int) -> list[float]:
+    values = np.asarray(logits, dtype=np.float64)
+    if values.ndim == 1:
+        values = values.reshape(1, -1)
+    if values.ndim == 3 and values.shape[1] == 1:
+        values = values[:, 0, :]
+    if values.ndim != 2 or values.shape[0] != batch or values.shape[1] != 2:
+        raise RuntimeError("ONNX injection logits must be one pair of class scores per window")
+    return [_injection_probability(np, row) for row in values]
 
 
 def _injection_probability(np: Any, logits: Any) -> float:

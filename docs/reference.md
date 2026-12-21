@@ -34,4 +34,4 @@ Each call has an `_async` variant, and all but `detect` have `_batch`.
 
 ## Registry
 
-`GuardRegistry.builtins()` registers `pii`, `injection`, `output_validation`, `bias`, and `pii_restore`. `pipeline.register` adds a `Guard`. `check(text, context=...)` returns a `GuardResult`. A result with `blocks` true and `passed` false stops the rest of that stage.
+`GuardRegistry.builtins()` registers `pii`, `injection`, `output_validation`, `bias`, and `pii_restore`. `use_ml=False` is the default. `injection_model_path` and `pii_model_path` select the two ONNX directories when `use_ml=True`. `pipeline.register` adds a `Guard`. `check(text, context=...)` returns a `GuardResult`. A result with `blocks` true and `passed` false stops the rest of that stage.

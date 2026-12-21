@@ -110,11 +110,30 @@ class GuardRegistry:
         *,
         pii_allow_entities: list[str] | None = None,
         pii_deny_entities: list[str] | None = None,
+        use_ml: bool = False,
+        injection_model_path: str | None = None,
+        pii_model_path: str | None = None,
     ) -> GuardRegistry:
-        """Build the PII, injection, validation, and bias guards, plus PII restore."""
+        """Build the PII, injection, validation, and bias guards, plus PII restore.
+
+        ``use_ml`` defaults to false, so the optional ONNX extra is not
+        imported. ``injection_model_path`` and ``pii_model_path`` are separate
+        directories because the two models are not interchangeable.
+        """
+        if not isinstance(use_ml, bool):
+            raise TypeError(f"use_ml must be a bool, not {type(use_ml).__name__}")
+        if (injection_model_path is not None or pii_model_path is not None) and not use_ml:
+            raise ValueError("injection_model_path and pii_model_path require use_ml=True")
         registry = cls()
-        registry.register(PiiGuard(pii_allow_entities, pii_deny_entities))
-        registry.register(InjectionGuard())
+        registry.register(
+            PiiGuard(
+                pii_allow_entities,
+                pii_deny_entities,
+                use_ml=use_ml,
+                model_path=pii_model_path,
+            )
+        )
+        registry.register(InjectionGuard(use_ml=use_ml, model_path=injection_model_path))
         registry.register(OutputValidationGuard())
         registry.register(BiasGuard())
         registry.register(PiiRestoreGuard())
@@ -131,9 +150,17 @@ class PiiGuard(Guard):
         self,
         allow_entities: list[str] | None = None,
         deny_entities: list[str] | None = None,
+        *,
+        use_ml: bool = False,
+        model_path: str | None = None,
     ) -> None:
         """Build the redactor from the allow and deny labels."""
-        self._redactor = PIIRedactor(allow_entities=allow_entities, deny_entities=deny_entities)
+        self._redactor = PIIRedactor(
+            allow_entities=allow_entities,
+            deny_entities=deny_entities,
+            use_ml=use_ml,
+            model_path=model_path,
+        )
 
     def check(self, text: str, *, context: GuardContext) -> GuardResult:
         """Redact ``text`` and store the placeholder map on ``context``."""
@@ -155,9 +182,9 @@ class InjectionGuard(Guard):
     name = "injection"
     stage = GuardStage.INPUT
 
-    def __init__(self) -> None:
+    def __init__(self, *, use_ml: bool = False, model_path: str | None = None) -> None:
         """Build the detector at the default threshold."""
-        self._detector = InjectionDetector()
+        self._detector = InjectionDetector(use_ml=use_ml, model_path=model_path)
 
     def check(self, text: str, *, context: GuardContext) -> GuardResult:
         """Block when the injection score reaches the context threshold."""

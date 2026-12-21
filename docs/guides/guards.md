@@ -11,6 +11,9 @@
 | `injection_threshold` | `0.5` | Block when the injection score reaches this. A value outside 0 to 1, including NaN, raises `ValueError` at construction. A bool or a non-number raises `TypeError`. |
 | `pii_allow_entities` | `None` | When set, only these labels are redacted |
 | `pii_deny_entities` | `None` | Labels that are never redacted |
+| `use_ml` | `False` | Load the optional ONNX injection and PII stages. `False` does not import `ferroguard[ml]` |
+| `injection_model_path` | `None` | Local DeBERTa directory. Requires `use_ml=True` |
+| `pii_model_path` | `None` | Local DistilBERT directory. Requires `use_ml=True` |
 
 `allow_entities` and `deny_entities` are read-only after construction. An empty allow list raises `ValueError`. A denied label wins when it is also allowed. Unknown labels raise `ValueError`.
 
@@ -24,7 +27,7 @@ SSNs whose area is `000`, `666`, or `9xx`, whose group is `00`, or whose serial 
 
 `pre.injection.score` is a float. `pre.blocked` is true when that score is at least the threshold. `matched_rules` names the patterns that fired. A low score is not a guarantee that the prompt is harmless.
 
-`InjectionDetector(use_ml=True, model_path=...)` adds the optional ONNX stage from `ferroguard[ml]`. `score`, `detect`, and `analyse` then return `max(regex_score, onnx_score)`, and the session runs only when the regex score is below `1.0`. The pipeline's built-in injection guard stays on `InjectionDetector()` and does not load that stage. See [Eval](eval.md) for the pinned model and the held-out rates.
+`InjectionDetector(use_ml=True, model_path=...)` adds the optional ONNX stage from `ferroguard[ml]`. `score`, `detect`, and `analyse` then return `max(regex_score, onnx_score)`, and the session runs only when the regex score is below `1.0`. Inputs longer than 512 tokens are scored in overlapping windows and the window scores are combined with a max. `GuardrailsPipeline(use_ml=True)` turns that stage on for the built-in injection guard and the PII NER stage. `injection_model_path` and `pii_model_path` are separate directories. The default pipeline stays on the regex scorers. See [Eval](eval.md) for the pinned models and the held-out rates.
 
 `guard_context()` scans text that is not the user prompt: a retrieved document (`source="document"`), a tool result (`source="tool"`), or an MCP payload (`source="mcp"`). Each item also has `text` and an optional `id`. The result is one `InjectionResult` per item, from the same detector and the same threshold, plus `blocked` when any item is an injection. It does not add rules. On the blind set in the README, injection precision is 0.40 and recall is 0.11: the guard catches encoding tricks and misses override, reveal, persona, authority, and indirect attacks. A document or tool result with those shapes is missed the same way. Empty text, a non-string, an unknown key, and any other source label are rejected. A threshold outside 0 to 1, including NaN, is rejected.
 
