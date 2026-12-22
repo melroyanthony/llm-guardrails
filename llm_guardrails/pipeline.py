@@ -196,7 +196,10 @@ class GuardrailsPipeline:
             return ActionDecision(allowed=False, reasons=["no action policy is configured"])
         if not isinstance(call, dict):
             return ActionDecision(allowed=False, reasons=["tool call must be an object"])
-        text = json.dumps(call)
+        try:
+            text = json.dumps(call, allow_nan=False)
+        except (TypeError, ValueError):
+            return ActionDecision(allowed=False, reasons=["tool call is not valid JSON"])
         reasons: list[str] = []
         allowed = True
         context = self._context()

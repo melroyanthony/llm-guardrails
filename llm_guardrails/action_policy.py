@@ -34,7 +34,11 @@ def evaluate_call(call: object, policy: ActionPolicy) -> ActionDecision:
     """Check ``call`` against ``policy``. A malformed call is denied."""
     if not isinstance(call, dict):
         return ActionDecision(allowed=False, reasons=["tool call must be an object"])
-    allowed, reasons = action_evaluate(json.dumps(call), policy.model_dump_json())
+    try:
+        payload = json.dumps(call, allow_nan=False)
+    except (TypeError, ValueError):
+        return ActionDecision(allowed=False, reasons=["tool call is not valid JSON"])
+    allowed, reasons = action_evaluate(payload, policy.model_dump_json())
     return ActionDecision(allowed=allowed, reasons=list(reasons))
 
 

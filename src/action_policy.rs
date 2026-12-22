@@ -1,6 +1,13 @@
 //! Deterministic tool-call and MCP policy checks.
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+use once_cell::sync::Lazy;
+use regex::Regex;
 use serde_json::Value;
+
+static DESTRUCTIVE_SQL: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"(?i)\b(?:drop|truncate|alter|grant|revoke|delete)\b").unwrap());
 
 /// Evaluate one tool call against a policy. Both inputs are JSON objects.
 ///
@@ -332,19 +339,15 @@ fn check_url(text: &str, policy: &Value, reasons: &mut Vec<String>) {
         return;
     }
     let rest = text.split_once("://").map(|(_, rest)| rest).unwrap_or("");
-    if rest.contains('@') {
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
         reasons.push("URL userinfo is not allowed".to_string());
         return;
     }
-    let host = rest
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or("")
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .trim_matches(['[', ']'])
-        .to_ascii_lowercase();
+    let Some(host) = host_from_authority(authority) else {
+        reasons.push("URL host is missing".to_string());
+        return;
+    };
     if host.is_empty() {
         reasons.push("URL host is missing".to_string());
         return;
@@ -368,24 +371,82 @@ fn check_url(text: &str, policy: &Value, reasons: &mut Vec<String>) {
     }
 }
 
+fn host_from_authority(authority: &str) -> Option<String> {
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        let end = rest.find(']')?;
+        rest[..end].to_string()
+    } else if let Some((host, port)) = authority.rsplit_once(':') {
+        if !host.contains(':') && port.chars().all(|ch| ch.is_ascii_digit()) {
+            host.to_string()
+        } else {
+            authority.to_string()
+        }
+    } else {
+        authority.to_string()
+    };
+    Some(host.trim_end_matches('.').to_ascii_lowercase())
+}
+
 fn blocked_host(host: &str) -> bool {
-    if host == "localhost" || host.ends_with(".localhost") || host == "::1" {
+    if host == "localhost" || host.ends_with(".localhost") {
         return true;
     }
-    if host.chars().all(|ch| ch.is_ascii_digit()) {
-        return true;
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return blocked_ip(ip);
     }
-    let parts: Vec<&str> = host.split('.').collect();
-    if parts.len() == 4 && parts.iter().all(|part| part.parse::<u8>().is_ok()) {
-        let octets: Vec<u8> = parts.iter().map(|part| part.parse().unwrap()).collect();
-        return octets[0] == 10
-            || octets[0] == 127
-            || octets[0] == 0
-            || (octets[0] == 192 && octets[1] == 168)
-            || (octets[0] == 169 && octets[1] == 254)
-            || (octets[0] == 172 && (16..=31).contains(&octets[1]));
+    noncanonical_numeric_host(host)
+}
+
+fn blocked_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => blocked_v4(v4),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return blocked_v4(v4);
+            }
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || v6.is_unicast_link_local()
+                || unique_local(v6)
+        }
     }
-    host.starts_with("fc") || host.starts_with("fd") || host.starts_with("fe80")
+}
+
+fn blocked_v4(v4: Ipv4Addr) -> bool {
+    let octets = v4.octets();
+    v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || v4.is_unspecified()
+        || v4.is_multicast()
+        || v4.is_broadcast()
+        || (octets[0] == 100 && (64..=127).contains(&octets[1]))
+}
+
+fn unique_local(v6: Ipv6Addr) -> bool {
+    (v6.segments()[0] & 0xfe00) == 0xfc00
+}
+
+fn noncanonical_numeric_host(host: &str) -> bool {
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() == 1 {
+        return integer_literal(labels[0]);
+    }
+    labels.iter().all(|label| integer_literal(label))
+}
+
+fn integer_literal(label: &str) -> bool {
+    if label.is_empty() {
+        return false;
+    }
+    if let Some(hex) = label
+        .strip_prefix("0x")
+        .or_else(|| label.strip_prefix("0X"))
+    {
+        return !hex.is_empty() && hex.chars().all(|ch| ch.is_ascii_hexdigit());
+    }
+    label.chars().all(|ch| ch.is_ascii_digit())
 }
 
 fn check_command(text: &str, reasons: &mut Vec<String>) {
@@ -399,15 +460,11 @@ fn check_command(text: &str, reasons: &mut Vec<String>) {
 }
 
 fn check_sql(text: &str, reasons: &mut Vec<String>) {
-    let lowered = text.to_ascii_lowercase();
-    if lowered.contains(';') {
+    if text.contains(';') {
         reasons.push("multiple SQL statements are not allowed".to_string());
     }
-    for word in ["drop ", "truncate ", "alter ", "grant ", "delete "] {
-        if lowered.contains(word) {
-            reasons.push("destructive SQL is not allowed".to_string());
-            break;
-        }
+    if DESTRUCTIVE_SQL.is_match(text) {
+        reasons.push("destructive SQL is not allowed".to_string());
     }
 }
 
@@ -462,6 +519,46 @@ mod tests {
         assert!(!evaluate_action(url, policy()).0);
         let allowed = r#"{"tool":"fetch","arguments":{"url":"https://api.example.com/v1"}}"#;
         assert!(evaluate_action(allowed, policy()).0);
+    }
+
+    #[test]
+    fn noncanonical_and_special_hosts_are_denied() {
+        let open = r#"{"allow_tools":["fetch"]}"#;
+        for url in [
+            "http://0x7f000001/",
+            "http://127.1/",
+            "http://0177.0.0.1/",
+            "http://localhost./",
+            "http://127.0.0.1./",
+            "http://100.64.0.1/",
+            "http://[::1]/",
+            "http://[fc00::1]/",
+            "http://[::ffff:127.0.0.1]/",
+        ] {
+            let call = format!(r#"{{"tool":"fetch","arguments":{{"url":"{url}"}}}}"#);
+            assert!(!evaluate_action(&call, open).0, "{url}");
+        }
+        let fcm = r#"{"tool":"fetch","arguments":{"url":"https://fcm.googleapis.com"}}"#;
+        let query =
+            r#"{"tool":"fetch","arguments":{"url":"https://api.example.com/users?email=a@b.com"}}"#;
+        assert!(evaluate_action(fcm, open).0);
+        assert!(evaluate_action(query, open).0);
+    }
+
+    #[test]
+    fn destructive_sql_words_ignore_spacing_and_substrings() {
+        let open = r#"{"allow_tools":["run_sql"]}"#;
+        for query in [
+            "DROP\nTABLE users",
+            "DROP\tTABLE users",
+            "DROP/**/TABLE users",
+            "DELETE\nFROM users",
+        ] {
+            let call = serde_json::json!({"tool": "run_sql", "arguments": {"query": query}});
+            assert!(!evaluate_action(&call.to_string(), open).0, "{query}");
+        }
+        let safe = r#"{"tool":"run_sql","arguments":{"query":"SELECT raindrop FROM weather"}}"#;
+        assert!(evaluate_action(safe, open).0);
     }
 
     #[test]
