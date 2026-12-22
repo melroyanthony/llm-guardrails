@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.8.0](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.8.0) (2026-12-22)
+
 ### Features
 
 * feat(ml): load pinned ONNX models from a SHA-256 manifest
