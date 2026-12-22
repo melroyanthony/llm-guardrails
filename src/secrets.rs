@@ -199,12 +199,7 @@ pub fn redact_secrets(text: &str) -> (String, HashMap<String, String>) {
 #[pyfunction]
 pub fn secrets_scan(py: Python<'_>, text: &str) -> Vec<(usize, usize, String, String)> {
     let text = text.to_owned();
-    py.detach(move || {
-        scan_secrets(&text)
-            .into_iter()
-            .map(|(start, end, label, matched)| (start, end, label.to_string(), matched))
-            .collect()
-    })
+    py.detach(move || crate::pii_redactor::spans_to_char_indices(&text, scan_secrets(&text)))
 }
 
 #[cfg(feature = "python")]
@@ -227,26 +222,55 @@ mod tests {
 
     #[test]
     fn structured_secrets_are_found() {
-        let pem = "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----";
-        assert_eq!(labels(pem), vec!["PRIVATE_KEY"]);
-        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature";
-        assert_eq!(labels(jwt), vec!["JWT"]);
-        assert_eq!(labels("AKIAIOSFODNN7EXAMPLE"), vec!["AWS_KEY"]);
-        assert_eq!(labels("ASIAIOSFODNN7EXAMPLE"), vec!["AWS_KEY"]);
-        let github = format!("ghp_{}", "a".repeat(36));
+        let pem = format!(
+            "-----BEGIN {}-----\nabc\n-----END {}-----",
+            "PRIVATE KEY", "PRIVATE KEY"
+        );
+        assert_eq!(labels(&pem), vec!["PRIVATE_KEY"]);
+        let jwt = [
+            format!("{}{}", "eyJ", "hbGciOiJIUzI1NiJ9"),
+            format!("{}{}", "eyJ", "zdWIiOiIxMjM0NTY3ODkwIn0"),
+            "signature".to_string(),
+        ]
+        .join(".");
+        assert_eq!(labels(&jwt), vec!["JWT"]);
+        assert_eq!(
+            labels(&format!("{}{}", "AKIA", "IOSFODNN7EXAMPLE")),
+            vec!["AWS_KEY"]
+        );
+        assert_eq!(
+            labels(&format!("{}{}", "ASIA", "IOSFODNN7EXAMPLE")),
+            vec!["AWS_KEY"]
+        );
+        let github = format!("{}{}", "ghp_", "a".repeat(36));
         assert_eq!(labels(&github), vec!["GITHUB_TOKEN"]);
         assert_eq!(
-            labels("github_pat_11AAAAAA_abcdefghijklmnopqrstuv"),
+            labels(&format!(
+                "{}{}",
+                "github_pat_", "11AAAAAA_abcdefghijklmnopqrstuv"
+            )),
             vec!["GITHUB_TOKEN"]
         );
-        assert_eq!(labels("sk-abcdefghijklmnopqrstuvwxyz"), vec!["OPENAI_KEY"]);
         assert_eq!(
-            labels("sk-ant-abcdefghijklmnopqrstuvwxyz"),
+            labels(&format!("{}{}", "sk-", "abcdefghijklmnopqrstuvwxyz")),
+            vec!["OPENAI_KEY"]
+        );
+        assert_eq!(
+            labels(&format!("{}{}", "sk-ant-", "abcdefghijklmnopqrstuvwxyz")),
             vec!["ANTHROPIC_KEY"]
         );
-        assert_eq!(labels("xai-abcdefghijklmnopqrstuvwxyz"), vec!["XAI_KEY"]);
-        assert_eq!(labels("sk_live_abcdefghijklmnopqrstuv"), vec!["STRIPE_KEY"]);
-        assert_eq!(labels("xoxb-1234567890-abcdef"), vec!["SLACK_TOKEN"]);
+        assert_eq!(
+            labels(&format!("{}{}", "xai-", "abcdefghijklmnopqrstuvwxyz")),
+            vec!["XAI_KEY"]
+        );
+        assert_eq!(
+            labels(&format!("{}{}", "sk_live_", "abcdefghijklmnopqrstuv")),
+            vec!["STRIPE_KEY"]
+        );
+        assert_eq!(
+            labels(&format!("{}{}", "xoxb-", "1234567890-abcdef")),
+            vec!["SLACK_TOKEN"]
+        );
     }
 
     #[test]

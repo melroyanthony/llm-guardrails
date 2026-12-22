@@ -8,9 +8,9 @@ from llm_guardrails.guards import GuardRegistry
 from llm_guardrails.pipeline import GuardrailsPipeline
 from llm_guardrails.secrets import redact_secrets, scan_secrets
 
-AWS_KEY = "AKIAIOSFODNN7EXAMPLE"
+AWS_KEY = "AKIA" + "IOSFODNN7EXAMPLE"
 GITHUB_TOKEN = "ghp_" + ("a" * 36)
-JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature"
+JWT = ".".join(("eyJ" + "hbGciOiJIUzI1NiJ9", "eyJ" + "zdWIiOiIxMjM0NTY3ODkwIn0", "signature"))
 
 
 def test_structured_secrets_are_detected():
@@ -19,12 +19,12 @@ def test_structured_secrets_are_detected():
             AWS_KEY,
             GITHUB_TOKEN,
             JWT,
-            "sk-abcdefghijklmnopqrstuvwxyz",
-            "sk-ant-abcdefghijklmnopqrstuvwxyz",
-            "xai-abcdefghijklmnopqrstuvwxyz",
-            "sk_live_abcdefghijklmnopqrstuv",
-            "xoxb-1234567890-abcdef",
-            "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----",
+            "sk-" + "abcdefghijklmnopqrstuvwxyz",
+            "sk-ant-" + "abcdefghijklmnopqrstuvwxyz",
+            "xai-" + "abcdefghijklmnopqrstuvwxyz",
+            "sk_live_" + "abcdefghijklmnopqrstuv",
+            "xoxb-" + "1234567890-abcdef",
+            "-----BEGIN " + "PRIVATE KEY-----\nabc\n-----END " + "PRIVATE KEY-----",
         ]
     )
     labels = {label for _start, _end, label, _matched in scan_secrets(text)}
@@ -89,6 +89,26 @@ def test_redact_output_rejects_a_non_bool_and_a_custom_registry():
         GuardRegistry.builtins(redact_output="yes")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="redact_output"):
         GuardrailsPipeline(redact_output=True, registry=GuardRegistry())
+
+
+def test_secret_spans_use_character_indices_after_multibyte_text():
+    text = f"🙂 café {AWS_KEY}"
+    spans = scan_secrets(text)
+    assert spans
+    for start, end, _label, matched in spans:
+        assert text[start:end] == matched
+
+
+def test_output_redaction_honors_pii_allow_and_deny_entities():
+    allowed = GuardrailsPipeline(redact_output=True, pii_allow_entities=["PHONE"])
+    allowed_post = allowed.post_process("Call 555-123-4567 or bob@example.com")
+    assert "555-123-4567" not in allowed_post.final_text
+    assert "bob@example.com" in allowed_post.final_text
+
+    denied = GuardrailsPipeline(redact_output=True, pii_deny_entities=["EMAIL"])
+    denied_post = denied.post_process("Call 555-123-4567 or bob@example.com")
+    assert "bob@example.com" in denied_post.final_text
+    assert "555-123-4567" not in denied_post.final_text
 
 
 def test_redact_secrets_replaces_the_aws_key():

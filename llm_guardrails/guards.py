@@ -18,6 +18,7 @@ from llm_guardrails.bias_scorer import BiasScorer
 from llm_guardrails.injection_detector import InjectionDetector, InjectionResult
 from llm_guardrails.output_validator import OutputValidator, ValidationResult, ValidationRules
 from llm_guardrails.pii_redactor import PIIRedactor
+from llm_guardrails.secrets import redact_secrets
 
 
 class GuardStage(StrEnum):
@@ -144,7 +145,14 @@ class GuardRegistry:
         registry.register(OutputValidationGuard())
         registry.register(BiasGuard())
         if redact_output:
-            registry.register(OutputRedactGuard())
+            registry.register(
+                OutputRedactGuard(
+                    pii_allow_entities,
+                    pii_deny_entities,
+                    use_ml=use_ml,
+                    model_path=pii_model_path,
+                )
+            )
         registry.register(PiiRestoreGuard())
         return registry
 
@@ -275,11 +283,25 @@ class OutputRedactGuard(Guard):
     name = "output_redact"
     stage = GuardStage.OUTPUT
 
+    def __init__(
+        self,
+        allow_entities: list[str] | None = None,
+        deny_entities: list[str] | None = None,
+        *,
+        use_ml: bool = False,
+        model_path: str | None = None,
+    ) -> None:
+        """Build the output redactor from the same PII settings as the input guard."""
+        self._redactor = PIIRedactor(
+            allow_entities=allow_entities,
+            deny_entities=deny_entities,
+            use_ml=use_ml,
+            model_path=model_path,
+        )
+
     def check(self, text: str, *, context: GuardContext) -> GuardResult:
         """Redact leaked PII and secrets. The input placeholder map is unchanged."""
-        from llm_guardrails.secrets import redact_secrets
-
-        redacted, pii_mapping = PIIRedactor().redact(text)
+        redacted, pii_mapping = self._redactor.redact(text)
         redacted, secret_mapping = redact_secrets(redacted)
         return GuardResult(
             name=self.name,

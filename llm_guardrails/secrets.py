@@ -9,7 +9,7 @@ from llm_guardrails._threads import run_blocking
 def scan_secrets(text: str) -> list[tuple[int, int, str, str]]:
     """Return secret spans as ``(start, end, label, text)``.
 
-    Offsets are UTF-8 byte offsets from the Rust core.
+    Offsets are Python ``str`` character indices.
     """
     return secrets_scan(text)
 
