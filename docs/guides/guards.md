@@ -33,7 +33,7 @@ SSNs whose area is `000`, `666`, or `9xx`, whose group is `00`, or whose serial 
 
 ## Output
 
-`post.validation.is_valid` and `post.bias.score` describe the reply you passed in. The validator checks a small rule set, including top-level JSON `type` and `required` when you ask it to. It is not a full JSON Schema validator. The bias scorer looks for a few patterns. A score of `0.0` only means those patterns did not fire.
+`GuardrailsPipeline(redact_output=True)` also redacts PII and secrets in the model reply, then restores the input placeholders. The default leaves that reply alone apart from restore. `post.validation.is_valid` and `post.bias.score` describe the reply you passed in. The validator checks a small rule set, including top-level JSON `type` and `required` when you ask it to. It is not a full JSON Schema validator. The bias scorer looks for a few patterns. A score of `0.0` only means those patterns did not fire.
 
 ## Your own guard
 

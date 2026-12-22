@@ -18,6 +18,7 @@ from llm_guardrails.bias_scorer import BiasScorer
 from llm_guardrails.injection_detector import InjectionDetector, InjectionResult
 from llm_guardrails.output_validator import OutputValidator, ValidationResult, ValidationRules
 from llm_guardrails.pii_redactor import PIIRedactor
+from llm_guardrails.secrets import redact_secrets
 
 
 class GuardStage(StrEnum):
@@ -117,6 +118,7 @@ class GuardRegistry:
         use_ml: bool = False,
         injection_model_path: str | None = None,
         pii_model_path: str | None = None,
+        redact_output: bool = False,
     ) -> GuardRegistry:
         """Build the PII, injection, validation, and bias guards, plus PII restore.
 
@@ -128,6 +130,8 @@ class GuardRegistry:
             raise TypeError(f"use_ml must be a bool, not {type(use_ml).__name__}")
         if (injection_model_path is not None or pii_model_path is not None) and not use_ml:
             raise ValueError("injection_model_path and pii_model_path require use_ml=True")
+        if not isinstance(redact_output, bool):
+            raise TypeError(f"redact_output must be a bool, not {type(redact_output).__name__}")
         registry = cls()
         registry.register(
             PiiGuard(
@@ -140,6 +144,15 @@ class GuardRegistry:
         registry.register(InjectionGuard(use_ml=use_ml, model_path=injection_model_path))
         registry.register(OutputValidationGuard())
         registry.register(BiasGuard())
+        if redact_output:
+            registry.register(
+                OutputRedactGuard(
+                    pii_allow_entities,
+                    pii_deny_entities,
+                    use_ml=use_ml,
+                    model_path=pii_model_path,
+                )
+            )
         registry.register(PiiRestoreGuard())
         return registry
 
@@ -264,6 +277,45 @@ class BiasGuard(Guard):
         )
 
 
+class OutputRedactGuard(Guard):
+    """Redact PII and secrets in model output. Placeholders are left for restore."""
+
+    name = "output_redact"
+    stage = GuardStage.OUTPUT
+
+    def __init__(
+        self,
+        allow_entities: list[str] | None = None,
+        deny_entities: list[str] | None = None,
+        *,
+        use_ml: bool = False,
+        model_path: str | None = None,
+    ) -> None:
+        """Build the output redactor from the same PII settings as the input guard."""
+        self._redactor = PIIRedactor(
+            allow_entities=allow_entities,
+            deny_entities=deny_entities,
+            use_ml=use_ml,
+            model_path=model_path,
+        )
+
+    def check(self, text: str, *, context: GuardContext) -> GuardResult:
+        """Redact leaked PII and secrets. The input placeholder map is unchanged."""
+        shielded, shields = _shield_placeholders(text, context.pii_mapping)
+        redacted, secret_mapping = redact_secrets(shielded)
+        redacted, pii_mapping = self._redactor.redact(redacted)
+        redacted, secret_mapping = _output_placeholders(redacted, secret_mapping)
+        redacted, pii_mapping = _output_placeholders(redacted, pii_mapping)
+        redacted = _unshield_placeholders(redacted, shields)
+        return GuardResult(
+            name=self.name,
+            passed=True,
+            blocks=False,
+            text=redacted,
+            extra={"pii_mapping": pii_mapping, "secret_mapping": secret_mapping},
+        )
+
+
 class PiiRestoreGuard(Guard):
     """Put original PII back when the context still holds a map."""
 
@@ -274,6 +326,34 @@ class PiiRestoreGuard(Guard):
         """Put original PII back when the context still holds a map."""
         restored = PIIRedactor.restore(text, context.pii_mapping) if context.pii_mapping else text
         return GuardResult(name=self.name, passed=True, blocks=False, text=restored)
+
+
+def _shield_placeholders(text: str, mapping: dict[str, str]) -> tuple[str, dict[str, str]]:
+    """Hide input placeholders so output redaction cannot reuse their names."""
+    shields: dict[str, str] = {}
+    for index, placeholder in enumerate(mapping):
+        token = f"\ue000{index}\ue001"
+        shields[token] = placeholder
+        text = text.replace(placeholder, token)
+    return text, shields
+
+
+def _unshield_placeholders(text: str, shields: dict[str, str]) -> str:
+    """Put the input placeholders back after output redaction."""
+    for token, placeholder in shields.items():
+        text = text.replace(token, placeholder)
+    return text
+
+
+def _output_placeholders(text: str, mapping: dict[str, str]) -> tuple[str, dict[str, str]]:
+    """Rename output placeholders so restore cannot expand them."""
+    renamed: dict[str, str] = {}
+    for placeholder in sorted(mapping, key=len, reverse=True):
+        inner = placeholder.removeprefix("<<").removesuffix(">>")
+        replacement = f"<<OUTPUT_{inner}>>"
+        text = text.replace(placeholder, replacement)
+        renamed[replacement] = mapping[placeholder]
+    return text, renamed
 
 
 def empty_injection() -> InjectionResult:

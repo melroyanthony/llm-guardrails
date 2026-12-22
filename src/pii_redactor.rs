@@ -249,7 +249,7 @@ fn char_indices_for_byte_offsets(text: &str, byte_offsets: &[usize]) -> Vec<usiz
 }
 
 #[cfg(feature = "python")]
-fn spans_to_char_indices(
+pub(crate) fn spans_to_char_indices(
     text: &str,
     spans: Vec<(usize, usize, &'static str, String)>,
 ) -> Vec<(usize, usize, String, String)> {
