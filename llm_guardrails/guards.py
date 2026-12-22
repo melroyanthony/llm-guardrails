@@ -6,6 +6,7 @@ concerns and can take more. The whitespace of a name is the registry key.
 
 from __future__ import annotations
 
+import json
 from abc import ABC, abstractmethod
 from enum import StrEnum
 from typing import Any
@@ -14,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from llm_guardrails._stream_scan import StreamMemory, note_window, window_validation
 from llm_guardrails._threads import run_blocking
+from llm_guardrails.action_policy import ActionPolicy, evaluate_call
 from llm_guardrails.bias_scorer import BiasScorer
 from llm_guardrails.injection_detector import InjectionDetector, InjectionResult
 from llm_guardrails.output_validator import OutputValidator, ValidationResult, ValidationRules
@@ -26,6 +28,7 @@ class GuardStage(StrEnum):
 
     INPUT = "input"
     OUTPUT = "output"
+    ACTION = "action"
 
 
 class GuardContext(BaseModel):
@@ -313,6 +316,36 @@ class OutputRedactGuard(Guard):
             blocks=False,
             text=redacted,
             extra={"pii_mapping": pii_mapping, "secret_mapping": secret_mapping},
+        )
+
+
+class ActionPolicyGuard(Guard):
+    """Allow or deny one tool call. A denial blocks the call."""
+
+    name = "action_policy"
+    stage = GuardStage.ACTION
+
+    def __init__(self, policy: ActionPolicy) -> None:
+        """Keep the policy used for every action check."""
+        if not isinstance(policy, ActionPolicy):
+            raise TypeError("policy must be an ActionPolicy")
+        self.policy = policy
+
+    def check(self, text: str, *, context: GuardContext) -> GuardResult:
+        """Deny the call when the policy rejects it."""
+        del context
+        try:
+            call = json.loads(text)
+        except json.JSONDecodeError:
+            call = None
+        decision = evaluate_call(call, self.policy)
+        return GuardResult(
+            name=self.name,
+            passed=decision.allowed,
+            blocks=not decision.allowed,
+            text=text,
+            reason="; ".join(decision.reasons),
+            extra={"action": decision},
         )
 
 

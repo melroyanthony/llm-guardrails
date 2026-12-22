@@ -4,6 +4,7 @@ Core guardrail logic is implemented in Rust (via PyO3) for performance.
 Python wrappers expose the same API as the original pure-Python version.
 """
 
+from llm_guardrails.action_policy import ActionDecision, ActionPolicy
 from llm_guardrails.bias_scorer import BiasScorer
 from llm_guardrails.guards import Guard, GuardRegistry, GuardResult, GuardStage
 from llm_guardrails.injection_detector import (
@@ -31,4 +32,6 @@ __all__ = [
     "ContextItemResult",
     "ContextGuardResult",
     "guard_context",
+    "ActionPolicy",
+    "ActionDecision",
 ]
