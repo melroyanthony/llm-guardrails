@@ -70,6 +70,7 @@ def test_pipeline_and_guard_signatures_match_v038():
         ("injection_model_path", None),
         ("pii_model_path", None),
         ("redact_output", False),
+        ("action_policy", None),
     ]
     assert _kinds(GuardrailsPipeline.pre_process) == [("text", inspect.Parameter.empty)]
     assert _kinds(GuardrailsPipeline.post_process) == [

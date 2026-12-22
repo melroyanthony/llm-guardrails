@@ -14,6 +14,7 @@
 | `use_ml` | `False` | Load the optional ONNX injection and PII stages. `False` does not import `ferroguard[ml]` |
 | `injection_model_path` | `None` | Local DeBERTa directory. Requires `use_ml=True` |
 | `pii_model_path` | `None` | Local DistilBERT directory. Requires `use_ml=True` |
+| `action_policy` | `None` | Tool-call policy for `guard_action`. Omitted means `guard_action` denies every call |
 
 `allow_entities` and `deny_entities` are read-only after construction. An empty allow list raises `ValueError`. A denied label wins when it is also allowed. Unknown labels raise `ValueError`.
 
@@ -34,6 +35,10 @@ SSNs whose area is `000`, `666`, or `9xx`, whose group is `00`, or whose serial 
 ## Output
 
 `GuardrailsPipeline(redact_output=True)` also redacts PII and secrets in the model reply, then restores the input placeholders. The default leaves that reply alone apart from restore. `post.validation.is_valid` and `post.bias.score` describe the reply you passed in. The validator checks a small rule set, including top-level JSON `type` and `required` when you ask it to. It is not a full JSON Schema validator. The bias scorer looks for a few patterns. A score of `0.0` only means those patterns did not fire.
+
+## Actions
+
+`guard_action(call)` checks one tool or MCP call and returns `allowed` plus `reasons`. The call is a dict with `tool`, an `arguments` object, and an optional MCP `server`. Deny lists win over allow lists. A missing policy, a malformed call, a path with `..`, a private or non-allowlisted URL host, a shell metacharacter, destructive SQL, or a secret in an argument is denied. `guard_action_async` matches the sync result. The default registry does not add an action guard, so `pre_process`, `post_process`, and `stream_output` stay unchanged.
 
 ## Your own guard
 

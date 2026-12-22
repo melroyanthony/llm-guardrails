@@ -20,6 +20,7 @@ Typical usage::
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterable, AsyncIterator, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,6 +35,7 @@ from llm_guardrails._stream_scan import (
     tail_window,
 )
 from llm_guardrails._threads import run_blocking
+from llm_guardrails.action_policy import ActionDecision, ActionPolicy
 from llm_guardrails.bias_scorer import BiasReport
 from llm_guardrails.guards import (
     Guard,
@@ -143,6 +145,9 @@ class GuardrailsPipeline:
     redact_output: bool = False
     """Redact PII and secrets in model output. Off leaves restore unchanged."""
 
+    action_policy: ActionPolicy | None = None
+    """Tool-call policy. ``guard_action`` denies every call when this is omitted."""
+
     def __post_init__(self) -> None:
         """Reject a bad injection threshold, then fill a missing registry."""
         self.injection_threshold = _require_threshold(self.injection_threshold)
@@ -161,10 +166,11 @@ class GuardrailsPipeline:
             or self.redact_output
             or self.injection_model_path is not None
             or self.pii_model_path is not None
+            or self.action_policy is not None
         ):
             raise ValueError(
-                "use_ml and redact_output apply when the pipeline builds its registry; "
-                "configure those guards in a registry you pass"
+                "use_ml, redact_output, and action_policy apply when the pipeline "
+                "builds its registry; configure those guards in a registry you pass"
             )
         if self.registry is None:
             self.registry = GuardRegistry.builtins(
@@ -177,6 +183,37 @@ class GuardrailsPipeline:
                 pii_model_path=None if self.pii_model_path is None else str(self.pii_model_path),
                 redact_output=self.redact_output,
             )
+            if self.action_policy is not None:
+                from llm_guardrails.guards import ActionPolicyGuard
+
+                self.registry.register(ActionPolicyGuard(self.action_policy))
+
+    def guard_action(self, call: object) -> ActionDecision:
+        """Check one tool or MCP call. A missing policy denies the call."""
+        assert self.registry is not None
+        guards = self.registry.for_stage(GuardStage.ACTION)
+        if not guards:
+            return ActionDecision(allowed=False, reasons=["no action policy is configured"])
+        if not isinstance(call, dict):
+            return ActionDecision(allowed=False, reasons=["tool call must be an object"])
+        text = json.dumps(call)
+        reasons: list[str] = []
+        allowed = True
+        context = self._context()
+        for guard in guards:
+            result = guard.check(text, context=context)
+            if not result.passed:
+                allowed = False
+                if result.reason:
+                    reasons.append(result.reason)
+                if result.blocks:
+                    break
+            text = result.text
+        return ActionDecision(allowed=allowed, reasons=reasons)
+
+    async def guard_action_async(self, call: object) -> ActionDecision:
+        """Async ``guard_action``. The result matches the sync call."""
+        return await run_blocking(self.guard_action, call)
 
     def register(self, guard: Guard) -> None:
         """Add a guard to this pipeline's registry."""
