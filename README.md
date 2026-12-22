@@ -26,7 +26,7 @@ shows the pipeline. It does not call a model.
   - 📦 [uv](https://docs.astral.sh/uv/) installs the interpreter and the locked environment.
   - 🧱 Pydantic v2 models on the Python side of each guard.
   - 🐍 The PyPI project is `ferroguard`. The import name stays `llm_guardrails`.
-  - 🧠 `ferroguard[ml]` adds a local ONNX prompt-injection classifier. The default install leaves it out.
+  - 🧠 `ferroguard[ml]` adds local ONNX prompt-injection and person-name stages. The default install leaves them out.
 - 🚀 **[FastAPI](https://fastapi.tiangolo.com/)** demo in `api/`. It does not call a model.
   - 📏 `text` is at most 8000 characters (`422` above that).
   - 📏 `/guard/context` takes at most 64 items, and each item `text` is at most
@@ -145,7 +145,14 @@ directory holds the two files. `FERROGUARD_INJECTION_MODEL` is read only when
 `use_ml=True` and `model_path` is omitted. With neither path set, the extra
 downloads the pinned revision. Air-gapped and production processes should pass
 a directory that is already on disk. The default `GuardrailsPipeline` leaves
-the stage off.
+the stage off. Inputs longer than 512 tokens are scored in overlapping windows.
+
+`OnnxModelManifest` registers a local model with pinned SHA-256 digests.
+`load_manifest_stage` checks every listed file before it opens the existing
+injection or PII stage. A missing file, a digest that is not 64 hex characters,
+a digest mismatch, or an unknown task fails closed. Special-token ids come from
+the spec when it names them, otherwise from the tokenizer, with `[CLS]` and
+`[SEP]` as the fallback.
 
 One CPU run of `score()` on the 87-row injection set, 20 repeats after a
 warmup, nearest-rank, one ORT thread, weights already on disk: p50 40.67 ms,
@@ -349,23 +356,23 @@ those as `redact_batch`, `restore_batch`, `score_batch`, `analyse_batch`, and
 
 ### OWASP LLM Top 10
 
-The names below are the [OWASP Top 10 for Large Language Model Applications, 2025](https://owasp.github.io/www-project-top-10-for-large-language-model-applications/assets/PDF/OWASP-Top-10-for-LLMs-v2025.pdf) (project page: [genai.owasp.org/llm-top-10](https://genai.owasp.org/llm-top-10/)). An entry with no guard is **not covered**.
+The names below are the [OWASP Top 10 for LLM Applications, 2026](https://genai.owasp.org/resource/owasp-genai-llm-top-10-2026/) (project page: [genai.owasp.org/llm-top-10](https://genai.owasp.org/llm-top-10/)). An entry with no guard is **not covered**.
 
 | Guard | Entry | Covers | Does not cover |
 | --- | --- | --- | --- |
-| PII redaction | LLM02:2025 Sensitive Information Disclosure | Seven labels: SSN, credit card, email, phone, IP address, date of birth, and a name next to a context word. The placeholder map can restore them. | Anything outside those labels. A name or date with no context word. A failed Luhn check. This is not a privacy programme. |
-| Injection scoring | LLM01:2025 Prompt Injection | A pattern score on the user prompt. On the blind set, precision is 0.40 and recall is 0.11. Encoding tricks (base64 and homoglyphs) are caught. | Override, reveal, persona, authority, and indirect attacks are missed. Not a jailbreak defence. |
-| `guard_context` | LLM01:2025 Prompt Injection | The same detector on `document`, `tool`, and `mcp` text before it reaches the model. | The same misses, including inside documents or tool output. |
-| Output validation | LLM05:2025 Improper Output Handling | Max length, a top-level JSON `type` and `required` check, and required or blocked keywords. | Full JSON Schema. Whether the text is safe to render, store, or execute. |
-| Bias scoring | none | A few stereotype patterns, a gendered-token imbalance, and an absolute-generalisation pattern. | LLM09:2025 Misinformation. It is not a fairness audit. |
-| Streaming output checks | LLM05:2025 Improper Output Handling | Those output checks, and the bias score, on the text received so far. The stream stops when a guard blocks. | The same limits as those checks. LLM10:2025 Unbounded Consumption. |
-| none | LLM03:2025 Supply Chain | not covered | |
-| none | LLM04:2025 Data and Model Poisoning | not covered | |
-| none | LLM06:2025 Excessive Agency | not covered | |
-| none | LLM07:2025 System Prompt Leakage | not covered | Reveal-the-prompt attacks are already in the injection row, and the blind set shows they are missed. |
-| none | LLM08:2025 Vector and Embedding Weaknesses | not covered | |
-| none | LLM09:2025 Misinformation | not covered | |
-| none | LLM10:2025 Unbounded Consumption | Partial: request-size caps on the demo only (a 32 KiB body, 8000-character text, 64 context items). This is not consumption control. | |
+| PII redaction | LLM02:2026 Sensitive Information Disclosure | Seven labels: SSN, credit card, email, phone, IP address, date of birth, and a name next to a context word. The optional ONNX name stage adds person names. `redact_output=True` also redacts those labels and scanned secrets in the reply. | Anything outside those labels. A name or date with no context word. A failed Luhn check. This is not a privacy programme. |
+| Injection scoring | LLM01:2026 Prompt Injection | A pattern score on the user prompt. On the blind set, precision is 0.40 and recall is 0.11. Encoding tricks (base64 and homoglyphs) are caught. Inputs past 512 tokens are scored in overlapping windows. | Override, reveal, persona, authority, and indirect attacks are missed. Not a jailbreak defence. |
+| `guard_context` | LLM01:2026 Prompt Injection | The same detector on `document`, `tool`, and `mcp` text before it reaches the model. | The same misses, including inside documents or tool output. |
+| `guard_action` | LLM03:2026 Excessive Agency | A deterministic allow or deny for one tool or MCP call: tool lists, argument schema, path traversal, URL host, shell metacharacters, destructive SQL, and secrets in arguments. | Whether the tool itself is safe to run. A missing policy denies the call. |
+| Output validation | LLM10:2026 Improper Output Handling | Max length, a top-level JSON `type` and `required` check, and required or blocked keywords. | Full JSON Schema. Whether the text is safe to render, store, or execute. |
+| Bias scoring | none | A few stereotype patterns, a gendered-token imbalance, and an absolute-generalisation pattern. | LLM07:2026 Misinformation. It is not a fairness audit. |
+| Streaming output checks | LLM10:2026 Improper Output Handling | Those output checks, and the bias score, on a tail window of the text received so far. The finished stream is checked in full. The stream stops when a guard blocks. | The same limits as those checks. LLM06:2026 Unbounded Consumption. |
+| ONNX manifest | LLM04:2026 Supply Chain | A caller can register a local ONNX model only when each listed file matches a pinned SHA-256 digest. The default injection and PII weights stay pinned the same way. | A digest match is not a model evaluation. New model accuracy needs a separate held-out set. |
+| none | LLM05:2026 Data and Model Poisoning | not covered | |
+| none | LLM08:2026 Hidden Context Exposure | not covered | Reveal-the-prompt attacks are already in the injection row, and the blind set shows they are missed. |
+| none | LLM09:2026 Vector and Embedding Weaknesses | not covered | |
+| none | LLM07:2026 Misinformation | not covered | |
+| none | LLM06:2026 Unbounded Consumption | Partial: request-size caps on the demo only (a 32 KiB body, 8000-character text, 64 context items). This is not consumption control. | |
 
 - **PII.** `src/pii_redactor.rs` replaces matches with `<<LABEL_N>>` and returns the map.
   Labels are `SSN`, `CREDIT_CARD`, `EMAIL`, `PHONE`, `IP_ADDRESS`, `DATE_OF_BIRTH`, and

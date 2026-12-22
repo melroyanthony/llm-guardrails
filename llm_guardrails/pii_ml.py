@@ -9,7 +9,6 @@ session exists.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import threading
@@ -17,6 +16,12 @@ from pathlib import Path
 from typing import Any
 
 from llm_guardrails._ml_windows import MAX_LENGTH, WINDOW_BATCH, batched, content_windows
+from llm_guardrails.onnx_manifest import (
+    OnnxModelSpec,
+    resolve_pad_id,
+    resolve_special_ids,
+    sha256_file,
+)
 
 MODEL_REPO = "dslim/distilbert-NER"
 MODEL_REVISION = "dfa2838a127384aabb82ed7719e16dab84c42a2a"
@@ -40,13 +45,21 @@ class OnnxNameStage:
         tokenizer: Any,
         numpy_module: Any,
         id2label: dict[int, str],
+        *,
+        model: str = MODEL_REPO,
+        cls_token: str | None = None,
+        sep_token: str | None = None,
+        pad_token: str | None = None,
     ) -> None:
         """Keep a compiled tokenizer, the label map, and a locked session."""
-        self.model = MODEL_REPO
+        self.model = model
         self._session = session
         self._tokenizer = tokenizer
         self._np = numpy_module
         self._id2label = id2label
+        self._cls_token = cls_token
+        self._sep_token = sep_token
+        self._pad_token = pad_token
         self._lock = threading.Lock()
 
     def person_spans(self, text: str) -> list[tuple[int, int, str]]:
@@ -62,7 +75,9 @@ class OnnxNameStage:
         offsets = align_tokens(text, tokens)
         if len(offsets) != len(tokens):
             raise RuntimeError("ONNX PII tokenizer produced a mismatched token count")
-        cls_id, sep_id = _special_ids(self._tokenizer)
+        cls_id, sep_id = resolve_special_ids(
+            self._tokenizer, cls_token=self._cls_token, sep_token=self._sep_token
+        )
         windows = content_windows(len(ids))
         rows = [[cls_id, *ids[start:end], sep_id] for start, end in windows]
         found: list[tuple[int, int, str]] = []
@@ -93,7 +108,7 @@ class OnnxNameStage:
         width = max(len(row) for row in rows)
         arr = np.zeros((len(rows), width), dtype=np.int64)
         mask = np.zeros((len(rows), width), dtype=np.int64)
-        pad_id = _pad_id(self._tokenizer)
+        pad_id = resolve_pad_id(self._tokenizer, self._pad_token)
         for index, row in enumerate(rows):
             arr[index, : len(row)] = row
             mask[index, : len(row)] = 1
@@ -184,11 +199,19 @@ def _verify(path: Path, expected: str, label: str) -> None:
 
 
 def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    return sha256_file(path)
+
+
+def open_verified_stage(
+    model: Path, tokenizer: Path, config: Path, spec: OnnxModelSpec
+) -> OnnxNameStage:
+    """Open a stage whose files have already matched ``spec``."""
+    stage = _open(model, tokenizer, config)
+    stage.model = spec.name
+    stage._cls_token = spec.cls_token
+    stage._sep_token = spec.sep_token
+    stage._pad_token = spec.pad_token
+    return stage
 
 
 def _open(model: Path, tokenizer: Path, config: Path) -> OnnxNameStage:
@@ -278,19 +301,6 @@ def _content_encoding(tokenizer: Any, text: str) -> tuple[list[int], list[str]]:
     if len(tokens) != len(ids):
         raise RuntimeError("ONNX PII tokenizer produced a mismatched token count")
     return ids, tokens
-
-
-def _special_ids(tokenizer: Any) -> tuple[int, int]:
-    cls_id = tokenizer.token_to_id("[CLS]")
-    sep_id = tokenizer.token_to_id("[SEP]")
-    if cls_id is None or sep_id is None:
-        raise RuntimeError("ONNX PII tokenizer has no [CLS] or [SEP] id")
-    return int(cls_id), int(sep_id)
-
-
-def _pad_id(tokenizer: Any) -> int:
-    pad_id = tokenizer.token_to_id("[PAD]")
-    return 0 if pad_id is None else int(pad_id)
 
 
 def merge_person_spans(spans: list[tuple[int, int, str]]) -> list[tuple[int, int, str]]:

@@ -9,13 +9,18 @@ a session exists.
 
 from __future__ import annotations
 
-import hashlib
 import os
 import threading
 from pathlib import Path
 from typing import Any
 
 from llm_guardrails._ml_windows import MAX_LENGTH, WINDOW_BATCH, batched, content_windows
+from llm_guardrails.onnx_manifest import (
+    OnnxModelSpec,
+    resolve_pad_id,
+    resolve_special_ids,
+    sha256_file,
+)
 
 MODEL_REPO = "protectai/deberta-v3-base-prompt-injection-v2"
 MODEL_REVISION = "90c9989b1a342275dd0d1a95aad283c04e075671"
@@ -31,12 +36,25 @@ _MISSING_EXTRA = (
 class OnnxInjectionStage:
     """One single-thread ONNX session. ``score`` holds the session lock."""
 
-    def __init__(self, session: Any, tokenizer: Any, numpy_module: Any) -> None:
+    def __init__(
+        self,
+        session: Any,
+        tokenizer: Any,
+        numpy_module: Any,
+        *,
+        model: str = MODEL_REPO,
+        cls_token: str | None = None,
+        sep_token: str | None = None,
+        pad_token: str | None = None,
+    ) -> None:
         """Keep a compiled tokenizer and a session that ``score`` locks."""
-        self.model = MODEL_REPO
+        self.model = model
         self._session = session
         self._tokenizer = tokenizer
         self._np = numpy_module
+        self._cls_token = cls_token
+        self._sep_token = sep_token
+        self._pad_token = pad_token
         self._lock = threading.Lock()
 
     def score(self, text: str) -> float:
@@ -50,14 +68,16 @@ class OnnxInjectionStage:
         if len(ids) <= MAX_LENGTH - 2:
             encoded = self._tokenizer.encode(text)
             return self._score_rows([list(encoded.ids)])
-        cls_id, sep_id = _special_ids(self._tokenizer)
+        cls_id, sep_id = resolve_special_ids(
+            self._tokenizer, cls_token=self._cls_token, sep_token=self._sep_token
+        )
         rows = [[cls_id, *ids[start:end], sep_id] for start, end in content_windows(len(ids))]
         return self._score_rows(rows)
 
     def _score_rows(self, rows: list[list[int]]) -> float:
         scores: list[float] = []
         np = self._np
-        pad_id = _pad_id(self._tokenizer)
+        pad_id = resolve_pad_id(self._tokenizer, self._pad_token)
         for batch in batched(rows, WINDOW_BATCH):
             width = max(len(row) for row in batch)
             arr = np.zeros((len(batch), width), dtype=np.int64)
@@ -144,11 +164,17 @@ def _verify(path: Path, expected: str, label: str) -> None:
 
 
 def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    return sha256_file(path)
+
+
+def open_verified_stage(model: Path, tokenizer: Path, spec: OnnxModelSpec) -> OnnxInjectionStage:
+    """Open a stage whose files have already matched ``spec``."""
+    stage = _open(model, tokenizer)
+    stage.model = spec.name
+    stage._cls_token = spec.cls_token
+    stage._sep_token = spec.sep_token
+    stage._pad_token = spec.pad_token
+    return stage
 
 
 def _open(model: Path, tokenizer: Path) -> OnnxInjectionStage:
@@ -228,19 +254,6 @@ def _download_files() -> tuple[Path, Path]:
 def _content_ids(tokenizer: Any, text: str) -> list[int]:
     encoded = tokenizer.encode(text, add_special_tokens=False, truncation=None)
     return [int(token_id) for token_id in encoded.ids]
-
-
-def _special_ids(tokenizer: Any) -> tuple[int, int]:
-    cls_id = tokenizer.token_to_id("[CLS]")
-    sep_id = tokenizer.token_to_id("[SEP]")
-    if cls_id is None or sep_id is None:
-        raise RuntimeError("ONNX injection tokenizer has no [CLS] or [SEP] id")
-    return int(cls_id), int(sep_id)
-
-
-def _pad_id(tokenizer: Any) -> int:
-    pad_id = tokenizer.token_to_id("[PAD]")
-    return 0 if pad_id is None else int(pad_id)
 
 
 def _batch_probabilities(np: Any, logits: Any, batch: int) -> list[float]:
