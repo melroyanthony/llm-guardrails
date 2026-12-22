@@ -67,7 +67,7 @@ def test_output_redaction_removes_secrets_and_still_restores_placeholders():
     post = pipeline.post_process(f"{pre.sanitised_text} {AWS_KEY}", pre.pii_mapping)
     assert "alice@example.com" in post.final_text
     assert AWS_KEY not in post.final_text
-    assert "<<AWS_KEY_1>>" in post.final_text
+    assert "<<OUTPUT_AWS_KEY_1>>" in post.final_text
     assert pipeline.registry.names()[-2:] == ["output_redact", "pii_restore"]
 
 
@@ -78,8 +78,9 @@ def test_output_redaction_redacts_leaked_email_before_restore():
         f"{pre.sanitised_text} also bob@example.com",
         pre.pii_mapping,
     )
-    assert "alice@example.com" in post.final_text
+    assert post.final_text.count("alice@example.com") == 1
     assert "bob@example.com" not in post.final_text
+    assert "<<OUTPUT_EMAIL_1>>" in post.final_text
 
 
 def test_redact_output_rejects_a_non_bool_and_a_custom_registry():
@@ -109,6 +110,16 @@ def test_output_redaction_honors_pii_allow_and_deny_entities():
     denied_post = denied.post_process("Call 555-123-4567 or bob@example.com")
     assert "bob@example.com" in denied_post.final_text
     assert "555-123-4567" not in denied_post.final_text
+
+
+def test_output_redaction_keeps_a_slack_token_ahead_of_phone_matching():
+    token = "xoxb-" + "1234567890-" + "abcdef"
+    pipeline = GuardrailsPipeline(redact_output=True)
+    post = pipeline.post_process(f"token {token}")
+    assert token not in post.final_text
+    assert "1234567890" not in post.final_text
+    assert "abcdef" not in post.final_text
+    assert "<<OUTPUT_SLACK_TOKEN_1>>" in post.final_text
 
 
 def test_redact_secrets_replaces_the_aws_key():

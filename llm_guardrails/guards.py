@@ -301,8 +301,12 @@ class OutputRedactGuard(Guard):
 
     def check(self, text: str, *, context: GuardContext) -> GuardResult:
         """Redact leaked PII and secrets. The input placeholder map is unchanged."""
-        redacted, pii_mapping = self._redactor.redact(text)
-        redacted, secret_mapping = redact_secrets(redacted)
+        shielded, shields = _shield_placeholders(text, context.pii_mapping)
+        redacted, secret_mapping = redact_secrets(shielded)
+        redacted, pii_mapping = self._redactor.redact(redacted)
+        redacted, secret_mapping = _output_placeholders(redacted, secret_mapping)
+        redacted, pii_mapping = _output_placeholders(redacted, pii_mapping)
+        redacted = _unshield_placeholders(redacted, shields)
         return GuardResult(
             name=self.name,
             passed=True,
@@ -322,6 +326,34 @@ class PiiRestoreGuard(Guard):
         """Put original PII back when the context still holds a map."""
         restored = PIIRedactor.restore(text, context.pii_mapping) if context.pii_mapping else text
         return GuardResult(name=self.name, passed=True, blocks=False, text=restored)
+
+
+def _shield_placeholders(text: str, mapping: dict[str, str]) -> tuple[str, dict[str, str]]:
+    """Hide input placeholders so output redaction cannot reuse their names."""
+    shields: dict[str, str] = {}
+    for index, placeholder in enumerate(mapping):
+        token = f"\ue000{index}\ue001"
+        shields[token] = placeholder
+        text = text.replace(placeholder, token)
+    return text, shields
+
+
+def _unshield_placeholders(text: str, shields: dict[str, str]) -> str:
+    """Put the input placeholders back after output redaction."""
+    for token, placeholder in shields.items():
+        text = text.replace(token, placeholder)
+    return text
+
+
+def _output_placeholders(text: str, mapping: dict[str, str]) -> tuple[str, dict[str, str]]:
+    """Rename output placeholders so restore cannot expand them."""
+    renamed: dict[str, str] = {}
+    for placeholder in sorted(mapping, key=len, reverse=True):
+        inner = placeholder.removeprefix("<<").removesuffix(">>")
+        replacement = f"<<OUTPUT_{inner}>>"
+        text = text.replace(placeholder, replacement)
+        renamed[replacement] = mapping[placeholder]
+    return text, renamed
 
 
 def empty_injection() -> InjectionResult:
