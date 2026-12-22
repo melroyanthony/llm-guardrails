@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## [0.8.0](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.8.0) (2026-12-22)
+
+### Features
+
+* feat(pii): add pure-Rust secrets scanner and opt-in output-side PII/secret redaction
+* feat(action): add deterministic GuardStage.ACTION tool-call and MCP policy guard
+
 ## [0.7.0](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.7.0) (2026-12-21)
 
 ### Features
