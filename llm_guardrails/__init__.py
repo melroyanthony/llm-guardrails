@@ -14,6 +14,7 @@ from llm_guardrails.injection_detector import (
     InjectionDetector,
     guard_context,
 )
+from llm_guardrails.onnx_manifest import OnnxModelManifest, OnnxModelSpec, load_manifest_stage
 from llm_guardrails.output_validator import OutputValidator
 from llm_guardrails.pii_redactor import PIIRedactor
 from llm_guardrails.pipeline import GuardrailsPipeline
@@ -34,4 +35,7 @@ __all__ = [
     "guard_context",
     "ActionPolicy",
     "ActionDecision",
+    "OnnxModelSpec",
+    "OnnxModelManifest",
+    "load_manifest_stage",
 ]
