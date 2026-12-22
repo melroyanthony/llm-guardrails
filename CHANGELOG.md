@@ -6,6 +6,8 @@
 
 ### Features
 
+* feat(pii): scan structured secrets and optionally redact them in model output
+* feat(action): check tool calls and MCP calls with a deterministic action policy
 * feat(ml): load pinned ONNX models from a SHA-256 manifest
 
 ## [0.7.0](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.7.0) (2026-12-21)
@@ -13,8 +15,6 @@
 ### Features
 
 * feat(ml): score ONNX inputs past 512 tokens with overlapping windows and optional pipeline `use_ml`
-* feat(pii): scan structured secrets and optionally redact them in model output
-* feat(action): check tool calls and MCP calls with a deterministic action policy
 
 ### Performance
 
