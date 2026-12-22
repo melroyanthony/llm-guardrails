@@ -117,6 +117,72 @@ def test_non_bert_special_tokens_resolve_from_the_manifest():
     assert resolve_special_ids(Tokenizer()) == (0, 2)
 
 
+def test_model_file_cannot_escape_the_model_directory(tmp_path):
+    spec = _spec(tmp_path)
+    escaped = OnnxModelSpec(
+        name=spec.name,
+        task=spec.task,
+        directory=spec.directory,
+        model_sha256=spec.model_sha256,
+        tokenizer_sha256=spec.tokenizer_sha256,
+        model_file="../escape.onnx",
+    )
+    with pytest.raises(ValueError, match="inside the model directory"):
+        verify_model_spec(escaped)
+
+
+def test_absolute_model_file_is_rejected(tmp_path):
+    spec = _spec(tmp_path)
+    absolute = OnnxModelSpec(
+        name=spec.name,
+        task=spec.task,
+        directory=spec.directory,
+        model_sha256=spec.model_sha256,
+        tokenizer_sha256=spec.tokenizer_sha256,
+        model_file="/etc/hosts",
+    )
+    with pytest.raises(ValueError, match="relative path"):
+        verify_model_spec(absolute)
+
+
+def test_config_file_without_a_digest_is_rejected(tmp_path):
+    spec = _spec(tmp_path)
+    unpaired = OnnxModelSpec(
+        name=spec.name,
+        task=spec.task,
+        directory=spec.directory,
+        model_sha256=spec.model_sha256,
+        tokenizer_sha256=spec.tokenizer_sha256,
+        config_file="config.json",
+    )
+    with pytest.raises(ValueError, match="config_file requires config_sha256"):
+        verify_model_spec(unpaired)
+
+
+def test_injection_config_digest_verifies_config_json(tmp_path):
+    spec = _spec(tmp_path)
+    config = tmp_path / "config.json"
+    config.write_text("{}", encoding="utf-8")
+    pinned = OnnxModelSpec(
+        name=spec.name,
+        task="injection",
+        directory=spec.directory,
+        model_sha256=spec.model_sha256,
+        tokenizer_sha256=spec.tokenizer_sha256,
+        config_sha256=_digest(config),
+    )
+    _model, _tokenizer, verified = verify_model_spec(pinned)
+    assert verified == config.resolve()
+
+    config.unlink()
+    with pytest.raises(FileNotFoundError, match="missing"):
+        verify_model_spec(pinned)
+
+    config.write_text('{"changed": true}', encoding="utf-8")
+    with pytest.raises(ValueError, match="sha256 mismatch"):
+        verify_model_spec(pinned)
+
+
 def test_default_detectors_do_not_load_a_manifest():
     assert InjectionDetector().use_ml is False
     assert PIIRedactor().use_ml is False

@@ -78,22 +78,37 @@ def validate_spec(spec: OnnxModelSpec) -> None:
         _require_digest(spec.config_sha256, "config_sha256")
     elif spec.config_sha256 is not None:
         _require_digest(spec.config_sha256, "config_sha256")
+    if spec.config_file is not None and spec.config_sha256 is None:
+        raise ValueError("config_file requires config_sha256")
 
 
 def verify_model_spec(spec: OnnxModelSpec) -> tuple[Path, Path, Path | None]:
     """Check every listed file exists and matches its pinned digest."""
     validate_spec(spec)
-    directory = spec.directory.expanduser()
-    model = directory / spec.model_file
-    tokenizer = directory / spec.tokenizer_file
-    config = None if spec.config_file is None else directory / spec.config_file
-    if spec.task == "pii" and config is None:
-        config = directory / "config.json"
+    base = spec.directory.expanduser().resolve()
+    model = _resolve_inside(base, spec.model_file, "model_file")
+    tokenizer = _resolve_inside(base, spec.tokenizer_file, "tokenizer_file")
+    config_file = spec.config_file
+    if spec.config_sha256 is not None and config_file is None:
+        config_file = "config.json"
+    config = None if config_file is None else _resolve_inside(base, config_file, "config_file")
     verify_file(model, spec.model_sha256, spec.model_file)
     verify_file(tokenizer, spec.tokenizer_sha256, spec.tokenizer_file)
     if config is not None and spec.config_sha256 is not None:
         verify_file(config, spec.config_sha256, config.name)
     return model, tokenizer, config
+
+
+def _resolve_inside(base: Path, filename: str, label: str) -> Path:
+    """Return ``filename`` resolved under ``base``, or reject an escape."""
+    if filename.strip() == "":
+        raise ValueError(f"{label} must not be empty")
+    if Path(filename).is_absolute():
+        raise ValueError(f"{label} must be a relative path inside the model directory")
+    candidate = (base / filename).resolve()
+    if not candidate.is_relative_to(base):
+        raise ValueError(f"{label} must stay inside the model directory")
+    return candidate
 
 
 def verify_file(path: Path, expected: str, label: str) -> None:
