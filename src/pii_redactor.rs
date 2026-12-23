@@ -40,7 +40,7 @@ static PII_PATTERNS: Lazy<Vec<PiiPattern>> = Lazy::new(|| {
         PiiPattern {
             label: "IP_ADDRESS",
             regex: Regex::new(
-                r"(?i)(?:[0-9a-f]{0,4}:){2,7}(?:[0-9a-f]{0,4}|(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?))",
+                r"(?i)(?:[0-9a-f]{0,4}:){2,7}(?:(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)|[0-9a-f]{0,4})",
             )
             .unwrap(),
         },
@@ -225,7 +225,9 @@ fn ip_accepted(matched: &str, text: &str, start: usize, end: usize) -> bool {
         }
         return ipv6_bounded(text, start, end) && Ipv6Addr::from_str(matched).is_ok();
     }
-    start == 0 || text.as_bytes()[start - 1] != b':'
+    // IPv6, including `::ffff:192.0.2.1`, is accepted first. A leftover IPv4
+    // after `:` such as `host:192.0.2.1` is still an address.
+    true
 }
 
 fn ipv6_bounded(text: &str, start: usize, end: usize) -> bool {
@@ -625,7 +627,13 @@ fn placeholder_opens_at(bytes: &[u8], index: usize) -> bool {
         && (index + 2 >= bytes.len() || bytes[index + 2] != b'<')
 }
 
-fn next_placeholder(text: &str, cursor: usize) -> Option<(usize, usize)> {
+/// Next `<<LABEL_N>>` span at or after `cursor`.
+///
+/// A run of `<` opens on the last `<<` before the label, so `<<<EMAIL_1>>`
+/// is `"<"` plus the placeholder. Hidden from the public docs; the fuzz
+/// target uses the same scan as restore.
+#[doc(hidden)]
+pub fn next_placeholder(text: &str, cursor: usize) -> Option<(usize, usize)> {
     let bytes = text.as_bytes();
     let mut index = cursor;
     while index + 1 < bytes.len() {
@@ -998,8 +1006,12 @@ fn parse_link_title(line: &str, start: usize) -> Option<usize> {
     None
 }
 
-#[cfg(test)]
-fn restore_blocked_at(text: &str, start: usize) -> bool {
+/// Whether restore leaves the placeholder that opens at `start`.
+///
+/// Hidden from the public docs; the fuzz target uses the same `#149` guard
+/// as `pii_restore`.
+#[doc(hidden)]
+pub fn restore_blocked_at(text: &str, start: usize) -> bool {
     let flags = placeholder_block_flags(text);
     let mut cursor = 0;
     let mut flag_index = 0;
@@ -1128,10 +1140,31 @@ mod tests {
         let address = format!("::ffff:192.0.2.{}", 1);
         let text = format!("Host {address} is up.");
         let (redacted, mapping) = redact(&text);
-        assert!(!redacted.contains("192.0.2.1"));
-        assert!(!redacted.contains("::ffff:<<"));
-        assert_eq!(mapping.len(), 1);
+        assert_eq!(redacted, "Host <<IP_ADDRESS_1>> is up.");
+        assert_eq!(mapping["<<IP_ADDRESS_1>>"], address);
         assert_eq!(pii_restore(&redacted, &mapping), text);
+
+        let compatible = format!("::192.0.2.{}", 1);
+        let compatible_text = format!("Host {compatible} is up.");
+        let (compatible_redacted, compatible_mapping) = redact(&compatible_text);
+        assert_eq!(compatible_redacted, "Host <<IP_ADDRESS_1>> is up.");
+        assert_eq!(compatible_mapping["<<IP_ADDRESS_1>>"], compatible);
+        assert_eq!(
+            pii_restore(&compatible_redacted, &compatible_mapping),
+            compatible_text
+        );
+    }
+
+    #[test]
+    fn ipv4_after_a_label_colon_is_redacted() {
+        for prefix in ["host", "ip"] {
+            let address = format!("192.0.2.{}", 1);
+            let text = format!("{prefix}:{address}");
+            let (redacted, mapping) = redact(&text);
+            assert!(!redacted.contains(&address), "{text} -> {redacted}");
+            assert_eq!(mapping["<<IP_ADDRESS_1>>"], address);
+            assert_eq!(pii_restore(&redacted, &mapping), text);
+        }
     }
 
     fn irish_iban() -> String {

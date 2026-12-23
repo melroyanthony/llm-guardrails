@@ -126,6 +126,26 @@ def test_spaced_irish_iban_requires_mod97() -> None:
     assert mapping["<<IBAN_1>>"] == valid
 
 
+def test_ipv4_after_a_label_colon_is_redacted() -> None:
+    address = "192.0.2." + _digits(1, 1)
+    redactor = PIIRedactor()
+    for prefix in ("host", "ip"):
+        text = f"{prefix}:{address}"
+        redacted, mapping = redactor.redact(text)
+        assert address not in redacted
+        assert mapping["<<IP_ADDRESS_1>>"] == address
+        assert redactor.restore(redacted, mapping) == text
+
+
+def test_ipv4_mapped_and_compatible_ipv6_are_one_address() -> None:
+    redactor = PIIRedactor()
+    for address in ("::ffff:192.0.2." + _digits(1, 1), "::192.0.2." + _digits(1, 1)):
+        redacted, mapping = redactor.redact(f"Host {address} is up.")
+        assert redacted == "Host <<IP_ADDRESS_1>> is up."
+        assert mapping["<<IP_ADDRESS_1>>"] == address
+        assert redactor.restore(redacted, mapping) == f"Host {address} is up."
+
+
 def test_ipv6_is_redacted() -> None:
     address = "2001:db8::" + hex(1)[2:]
     redacted, mapping = PIIRedactor().redact(f"Host {address} is up.")
