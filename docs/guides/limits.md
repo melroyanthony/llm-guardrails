@@ -6,8 +6,8 @@ Ferroguard is a library of heuristics. Use it as one check in your own system.
 - It does not claim GDPR compliance, SOC 2 coverage, or a benchmark score.
 - PII detection is regex and context rules. It misses text outside those rules and it can redact text you did not expect.
 - Injection detection is a score over known patterns. Novel wording can score under `0.5` and still be unwanted.
-- Bias scoring covers a few patterns. Silence is not evidence of fair output.
-- Output validation is not a full schema language.
+- Injection scoring is advisory by default. `injection_blocking=True` opts into blocking. The optional ONNX injection stage is experimental.
+- Output validation is not a full schema language. `hedging_score` counts hedging phrases. It is not a hallucination detector.
 
 ## HTTP demo
 
@@ -17,7 +17,7 @@ Ferroguard is a library of heuristics. Use it as one check in your own system.
 | --- | --- | --- |
 | `GET` | `/health` | Status and the installed `ferroguard` version |
 | `POST` | `/guard/input` | PII placeholders, an injection score, and an opaque `pii_mapping_id` |
-| `POST` | `/guard/output` | Validation, bias score, and PII restore for that id |
+| `POST` | `/guard/output` | Validation, hedging score, and PII restore for that id |
 | `POST` | `/guard/full` | Input guards, then a stub or a caller-supplied response, then output guards |
 | `POST` | `/guard/context` | Scan up to 64 documents, tool results, or MCP payloads. Each `text` is at most 8000 characters. |
 

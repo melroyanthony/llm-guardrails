@@ -27,7 +27,7 @@ from llm_guardrails.secrets import scan_secrets
 STREAM_OVERLAP = 256
 STREAM_MODES = frozenset({"detect", "holdback"})
 
-# Same phrases as the Rust hallucination scorer. A stream test checks the
+# Same phrases as the Rust hedging scorer. A stream test checks the
 # final score against ``OutputValidator`` so the two lists cannot drift.
 HEDGE_PHRASES = (
     "I think",
@@ -92,7 +92,7 @@ def note_window(memory: StreamMemory, window: str, rules: ValidationRules | None
     """Record keyword and hedge hits that appear in ``window``."""
     lowered = window.lower()
     active = rules if rules is not None else ValidationRules()
-    if active.check_hallucination:
+    if active.check_hedging:
         for phrase in HEDGE_PHRASES:
             if phrase.lower() in lowered:
                 memory.hedges.add(phrase)
@@ -121,14 +121,14 @@ def window_validation(memory: StreamMemory, rules: ValidationRules | None) -> Va
             )
         )
     score = 0.0
-    if active.check_hallucination:
+    if active.check_hedging:
         score = min(len(memory.hedges) / 5.0, 1.0)
         score = round(score, 4)
-        if score >= active.hallucination_threshold:
+        if score >= active.hedging_threshold:
             issues.append(
                 ValidationIssue(
-                    rule="hallucination",
-                    message=(f"High hedging-language score ({score:.2f}), possible hallucination"),
+                    rule="hedging",
+                    message=f"High hedging-language score ({score:.2f})",
                     severity="warning",
                 )
             )
@@ -149,7 +149,7 @@ def window_validation(memory: StreamMemory, rules: ValidationRules | None) -> Va
                 )
             )
     valid = not any(issue.severity == "error" for issue in issues)
-    return ValidationResult(is_valid=valid, issues=issues, hallucination_score=score)
+    return ValidationResult(is_valid=valid, issues=issues, hedging_score=score)
 
 
 # Lookbehind covers NAME and DATE_OF_BIRTH context. Right context is 24 chars.

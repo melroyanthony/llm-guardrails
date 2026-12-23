@@ -20,7 +20,6 @@ from collections.abc import Callable
 from pathlib import Path
 
 from llm_guardrails._core import injection_candidate_score
-from llm_guardrails.bias_scorer import BiasScorer
 from llm_guardrails.guards import GuardRegistry
 from llm_guardrails.injection_detector import InjectionDetector
 from llm_guardrails.output_validator import OutputValidator
@@ -135,12 +134,12 @@ def build_predictors(threshold: float) -> dict[str, Callable[[str], bool] | None
     detector = InjectionDetector(threshold=threshold)
     redactor = PIIRedactor()
     validator = OutputValidator()
-    scorer = BiasScorer()
     made: dict[str, Callable[[str], bool] | None] = {
         "pii": lambda text: bool(redactor.redact(text)[1]),
+        # Raw score against the threshold. Pipeline blocking is opt-in and
+        # is not what this gate measures.
         "injection": lambda text: detector.score(text) >= threshold,
         "output_validation": lambda text: not validator.validate(text).is_valid,
-        "bias": lambda text: scorer.score(text).score >= threshold,
         "pii_restore": None,
     }
     names = GuardRegistry.builtins().names()

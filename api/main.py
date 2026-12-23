@@ -7,7 +7,7 @@ Run with::
 Endpoints
 ---------
 POST /guard/input   -- Run input guardrails (PII redaction + injection detection)
-POST /guard/output  -- Run output guardrails (validation + bias scoring + PII restore)
+POST /guard/output  -- Run output guardrails (validation + hedging score + PII restore)
 POST /guard/context -- Scan documents, tool results, and MCP payloads
 POST /guard/full    -- Full pipeline: input guards -> simulated LLM -> output guards
 GET  /health        -- Health check
@@ -100,7 +100,7 @@ app = FastAPI(
     title="LLM Guardrails API",
     description=(
         "Demo API with no authentication. Do not expose it as a public service. "
-        "PII redaction, injection detection, bias scoring, output validation. "
+        "PII redaction, injection detection, output validation. "
         "PII mappings stay on the server."
     ),
     version=package_version(),
@@ -188,14 +188,12 @@ class InputResponse(BaseModel):
 
 
 class OutputResponse(BaseModel):
-    """Output-guard result after validation, bias scoring, and PII restore."""
+    """Output-guard result after validation and PII restore."""
 
     final_text: str
     is_valid: bool
     validation_issues: list[dict[str, str]]
-    hallucination_score: float
-    bias_score: float
-    bias_flags: list[str]
+    hedging_score: float
 
 
 class FullResponse(BaseModel):
@@ -291,9 +289,7 @@ def _output_from_post(post: PostProcessResult) -> OutputResponse:
             {"rule": issue.rule, "message": issue.message, "severity": issue.severity}
             for issue in post.validation.issues
         ],
-        hallucination_score=post.validation.hallucination_score,
-        bias_score=post.bias.score,
-        bias_flags=post.bias.flags,
+        hedging_score=post.validation.hedging_score,
     )
 
 

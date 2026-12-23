@@ -33,13 +33,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "bias"
-path = "fuzz_targets/bias.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "output_validation"
 path = "fuzz_targets/output_validation.rs"
 test = false

@@ -9,8 +9,6 @@ import time
 import pytest
 
 from llm_guardrails._core import (
-    bias_score,
-    bias_score_batch,
     injection_analyse,
     injection_analyse_batch,
     injection_candidate_score,
@@ -24,7 +22,6 @@ from llm_guardrails._core import (
     pii_restore,
     pii_restore_batch,
 )
-from llm_guardrails.bias_scorer import BiasScorer
 from llm_guardrails.injection_detector import InjectionDetector
 from llm_guardrails.output_validator import OutputValidator, ValidationRules
 from llm_guardrails.pii_redactor import PIIRedactor
@@ -65,9 +62,7 @@ def test_injection_batches_match_single_calls():
     assert injection_analyse_batch(TEXTS, 0.4) == [injection_analyse(text, 0.4) for text in TEXTS]
 
 
-def test_bias_and_output_batches_match_single_calls():
-    assert bias_score_batch([]) == []
-    assert bias_score_batch(TEXTS) == [bias_score(text) for text in TEXTS]
+def test_output_batches_match_single_calls():
     assert output_validate_batch([]) == []
     batched = output_validate_batch(
         TEXTS,
@@ -100,11 +95,6 @@ def test_class_batches_match_single_methods():
     assert detector.score_batch(TEXTS) == [detector.score(text) for text in TEXTS]
     assert [item.model_dump() for item in detector.analyse_batch(TEXTS)] == [
         detector.analyse(text).model_dump() for text in TEXTS
-    ]
-
-    scorer = BiasScorer()
-    assert [item.model_dump() for item in scorer.score_batch(TEXTS)] == [
-        scorer.score(text).model_dump() for text in TEXTS
     ]
 
     validator = OutputValidator()

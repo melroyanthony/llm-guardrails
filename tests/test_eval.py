@@ -195,7 +195,6 @@ def test_shipped_metrics_match_the_baseline_and_readme():
     candidate = report["candidate"]["injection_stripped"]
     assert candidate["extra_false_positives"] >= 1
     assert "output_validation" in report["unlabelled_guards"]
-    assert "bias" in report["unlabelled_guards"]
     assert "pii_restore" in report["unlabelled_guards"]
 
 

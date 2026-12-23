@@ -105,7 +105,7 @@ def _recorded_values(spans: InMemorySpanExporter, reader: InMemoryMetricReader) 
 def test_guard_spans_and_metrics_omit_the_prompt():
     spans, reader = _providers()
     spans.clear()
-    pipeline = GuardrailsPipeline()
+    pipeline = GuardrailsPipeline(injection_blocking=True)
     pre = pipeline.pre_process(PROMPT)
     assert EMAIL not in pre.sanitised_text
     blocked = pipeline.pre_process(ATTACK)

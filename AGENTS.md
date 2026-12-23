@@ -6,7 +6,7 @@ Tool-agnostic: nothing here is specific to a particular assistant.
 ## What this repository is
 
 `llm_guardrails` is a Python library. The Rust crate in `src/` implements PII
-redaction, prompt-injection scoring, bias scoring, and output validation, and
+redaction, prompt-injection scoring, and output validation, and
 PyO3 exports it as `llm_guardrails._core`. The modules under `llm_guardrails/`
 are thin wrappers. `api/` is a FastAPI demo that calls `GuardrailsPipeline`.
 It does not call a model, and it does not read `.env-template`. The demo has

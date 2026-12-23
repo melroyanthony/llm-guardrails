@@ -28,7 +28,7 @@ class ValidationResult(BaseModel):
 
     is_valid: bool
     issues: list[ValidationIssue] = []
-    hallucination_score: float = 0.0
+    hedging_score: float = 0.0
 
 
 class ValidationRules(BaseModel):
@@ -36,8 +36,8 @@ class ValidationRules(BaseModel):
 
     json_schema: dict[str, Any] | None = None
     max_length: int | None = None
-    check_hallucination: bool = True
-    hallucination_threshold: float = 0.6
+    check_hedging: bool = True
+    hedging_threshold: float = 0.6
     required_keywords: list[str] | None = None
     blocked_keywords: list[str] | None = None
 
@@ -52,12 +52,12 @@ class OutputValidator:
 
         schema_str = json.dumps(rules.json_schema) if rules.json_schema else None
 
-        is_valid, issues_raw, hallucination_score = _output_validate(
+        is_valid, issues_raw, hedging_score = _output_validate(
             text,
             json_schema=schema_str,
             max_length=rules.max_length,
-            check_hallucination=rules.check_hallucination,
-            hallucination_threshold=rules.hallucination_threshold,
+            check_hedging=rules.check_hedging,
+            hedging_threshold=rules.hedging_threshold,
             required_keywords=rules.required_keywords,
             blocked_keywords=rules.blocked_keywords,
         )
@@ -74,7 +74,7 @@ class OutputValidator:
         return ValidationResult(
             is_valid=is_valid,
             issues=issues,
-            hallucination_score=hallucination_score,
+            hedging_score=hedging_score,
         )
 
     async def validate_async(
@@ -94,13 +94,13 @@ class OutputValidator:
             texts,
             json_schema=schema_str,
             max_length=rules.max_length,
-            check_hallucination=rules.check_hallucination,
-            hallucination_threshold=rules.hallucination_threshold,
+            check_hedging=rules.check_hedging,
+            hedging_threshold=rules.hedging_threshold,
             required_keywords=rules.required_keywords,
             blocked_keywords=rules.blocked_keywords,
         )
         results = []
-        for is_valid, issues_raw, hallucination_score in rows:
+        for is_valid, issues_raw, hedging_score in rows:
             issues = [
                 ValidationIssue(rule=i["rule"], message=i["message"], severity=i["severity"])
                 for i in issues_raw
@@ -109,7 +109,7 @@ class OutputValidator:
                 ValidationResult(
                     is_valid=is_valid,
                     issues=issues,
-                    hallucination_score=hallucination_score,
+                    hedging_score=hedging_score,
                 )
             )
         return results

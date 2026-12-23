@@ -65,7 +65,7 @@ def _reject_nonstandard_json_constant(constant: str) -> object:
 def test_json_object_rule_follows_the_parser(text: str) -> None:
     rules = ValidationRules(
         json_schema={"type": "object", "required": ["ok"]},
-        check_hallucination=False,
+        check_hedging=False,
     )
     result = OutputValidator().validate(text, rules)
     try:

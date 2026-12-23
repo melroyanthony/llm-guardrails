@@ -101,12 +101,14 @@ class InjectionDetector:
     It defaults to ``0.5``.
 
     ``use_ml=True`` adds the pinned local ONNX classifier and returns
-    ``max(regex_score, onnx_score)``. The classifier runs only when the
-    regex score is below ``1.0``. ``model_path`` or
+    ``max(regex_score, onnx_score)``. That stage is experimental. The
+    classifier runs only when the regex score is below ``1.0``. One
+    detector serializes ``session.run`` on a single lock. ``model_path`` or
     ``FERROGUARD_INJECTION_MODEL`` selects a pre-seeded directory and does
     not use the network. With neither one set, the optional ``ml`` extra
     downloads the pinned revision. ``InjectionDetector()`` does not enable
-    this stage and does not read that variable.
+    this stage and does not read that variable. Pipeline blocking stays
+    off unless ``injection_blocking=True``.
     """
 
     def __init__(

@@ -4,16 +4,16 @@
 
 ![Ferroguard pipeline](../assets/pipeline.svg)
 
-`GuardrailsPipeline` runs `PIIRedactor`, `InjectionDetector`, `OutputValidator`, and `BiasScorer`. `guard_context` uses the same `InjectionDetector`. Dashed paths are optional: `OnnxNameStage` and `OnnxInjectionStage` run when `use_ml=True`, `redact_secrets` runs when `redact_output=True`, and `observe_guard` records a span only when `ferroguard[otel]` is installed. `stream_output` runs the output guards on a tail window and does not restore placeholders. The Rust modules behind `_core` are `pii_redactor`, `injection_detector`, `secrets`, `output_validator`, `bias_scorer`, and `action_policy`.
+`GuardrailsPipeline` runs `PIIRedactor`, `InjectionDetector`, and `OutputValidator`. `guard_context` uses the same `InjectionDetector`. Dashed paths are optional: `OnnxNameStage` and `OnnxInjectionStage` run when `use_ml=True`, `redact_secrets` runs when `redact_output=True`, and `observe_guard` records a span only when `ferroguard[otel]` is installed. `stream_output` runs the output guards on a tail window and does not restore placeholders. The Rust modules behind `_core` are `pii_redactor`, `injection_detector`, `secrets`, `output_validator`, and `action_policy`.
 
 | Switch | Default | What it does |
 | --- | --- | --- |
 | `pii_enabled` | `True` | Redact on the way in, restore on the way out |
 | `injection_enabled` | `True` | Score patterns in the sanitised prompt |
-| `bias_enabled` | `True` | Score a few bias patterns in the reply |
 | `output_validation_enabled` | `True` | Apply `ValidationRules` to the reply |
 | `validation_rules` | `None` | Rules passed to the output validator |
-| `injection_threshold` | `0.5` | Block when the injection score reaches this. A value outside 0 to 1, including NaN, raises `ValueError` at construction. A bool or a non-number raises `TypeError`. |
+| `injection_threshold` | `0.5` | Classify injection when the score reaches this. A value outside 0 to 1, including NaN, raises `ValueError` at construction. A bool or a non-number raises `TypeError`. |
+| `injection_blocking` | `False` | Block input when the injection score reaches the threshold. The default reports the score and does not block |
 | `pii_allow_entities` | `None` | When set, only these labels are redacted |
 | `pii_deny_entities` | `None` | Labels that are never redacted |
 | `use_ml` | `False` | Load the optional ONNX injection and PII stages. `False` does not import `ferroguard[ml]` |
@@ -31,9 +31,9 @@ Placeholders look like `<<EMAIL_1>>` and `<<PHONE_1>>`. The mapping is `{placeho
 
 ## Injection
 
-`pre.injection.score` is a float. `pre.blocked` is true when that score is at least the threshold. `matched_rules` names the patterns that fired. A low score is not a guarantee that the prompt is harmless.
+`pre.injection.score` is a float. `pre.injection.is_injection` is true when that score is at least the threshold. `pre.blocked` stays false for injection unless `injection_blocking=True`. `matched_rules` names the patterns that fired. A low score is not a guarantee that the prompt is harmless.
 
-`InjectionDetector(use_ml=True, model_path=...)` adds the optional ONNX stage from `ferroguard[ml]`. `score`, `detect`, and `analyse` then return `max(regex_score, onnx_score)`, and the session runs only when the regex score is below `1.0`. Inputs longer than 512 tokens are scored in overlapping windows and the window scores are combined with a max. `GuardrailsPipeline(use_ml=True)` turns that stage on for the built-in injection guard and the PII NER stage. `injection_model_path` and `pii_model_path` are separate directories. The default pipeline stays on the regex scorers. See [Eval](eval.md) for the pinned models and the held-out rates.
+`InjectionDetector(use_ml=True, model_path=...)` adds the optional ONNX stage from `ferroguard[ml]`. That stage is experimental. `score`, `detect`, and `analyse` then return `max(regex_score, onnx_score)`, and the session runs only when the regex score is below `1.0`. Inputs longer than 512 tokens are scored in overlapping windows and the window scores are combined with a max. Each detector holds one session lock, so concurrent `score` calls on that detector run one batch at a time. `GuardrailsPipeline(use_ml=True)` turns that stage on for the built-in injection guard and the PII NER stage. The pipeline still reports the score and does not block unless `injection_blocking=True`. `injection_model_path` and `pii_model_path` are separate directories. The default pipeline stays on the regex scorers. See [Eval](eval.md) for the pinned models and the held-out rates.
 
 `guard_context()` scans text that is not the user prompt: a retrieved document (`source="document"`), a tool result (`source="tool"`), or an MCP payload (`source="mcp"`). Each item also has `text` and an optional `id`. The result is one `InjectionResult` per item, from the same detector and the same threshold, plus `blocked` when any item is an injection. It does not add rules. On blind2, injection precision is 0.40 and recall is 0.11: the guard catches encoding tricks and misses override, reveal, persona, authority, and indirect attacks. A document or tool result with those shapes is missed the same way. Empty text, a non-string, an unknown key, and any other source label are rejected. A threshold outside 0 to 1, including NaN, is rejected.
 
@@ -43,7 +43,7 @@ Twelve regular expressions score the prompt: `ignore_previous`, `reveal_system_p
 
 ## Output
 
-`GuardrailsPipeline(redact_output=True)` also redacts PII and secrets in the model reply, then restores the input placeholders. The default leaves that reply alone apart from restore. `post.validation.is_valid` and `post.bias.score` describe the reply you passed in. The validator checks a small rule set, including optional max length, a top-level JSON `type` and `required` check, a hedging-phrase score exposed as `hallucination_score`, and required or blocked keywords. It is not a full JSON Schema validator. A hedging hit is a `warning` and does not by itself clear `is_valid`. The bias scorer looks for a few stereotype patterns, a gendered-token imbalance, and an absolute-generalisation pattern. The score is a weighted sum of those hits, capped at `1.0`. A score of `0.0` only means those patterns did not fire.
+`GuardrailsPipeline(redact_output=True)` also redacts PII and secrets in the model reply, then restores the input placeholders. The default leaves that reply alone apart from restore. `post.validation.is_valid` describes the reply you passed in. The validator checks a small rule set, including optional max length, a top-level JSON `type` and `required` check, a hedging-phrase score exposed as `hedging_score`, and required or blocked keywords. It is not a full JSON Schema validator. A hedging hit is a `warning` and does not by itself clear `is_valid`.
 
 ```mermaid
 sequenceDiagram
@@ -64,7 +64,6 @@ sequenceDiagram
     Note over Caller: Send the sanitised text, or stop when blocked
     Caller->>Pipeline: post_process
     Pipeline->>Rust: output_validate
-    Pipeline->>Rust: bias_score
     Pipeline->>Rust: pii_restore
     Pipeline-->>Caller: PostProcessResult
     Caller->>Pipeline: stream_output
@@ -80,7 +79,7 @@ When `use_ml=True`, `pre_process` also runs `OnnxNameStage` and `OnnxInjectionSt
 
 ## Your own guard
 
-A pipeline keeps its checks in a `GuardRegistry`. The default registry has `pii`, `injection`, `output_validation`, `bias`, and `pii_restore`. Pass `registry=GuardRegistry()` to start empty, or call `pipeline.register` with a `Guard` subclass. Input guards run in registration order during `pre_process`. A custom `OUTPUT` guard runs before `pii_restore`. A guard that sets `blocks=True` and `passed=False` stops the rest of that call. On input that sets `pre.blocked`. On output that sets `post.blocked` and leaves PII unrestored. Custom stateful `Guard`s must be thread-safe, because the async path runs them on the default thread pool.
+A pipeline keeps its checks in a `GuardRegistry`. The default registry has `pii`, `injection`, `output_validation`, and `pii_restore`. Pass `registry=GuardRegistry()` to start empty, or call `pipeline.register` with a `Guard` subclass. Input guards run in registration order during `pre_process`. A custom `OUTPUT` guard runs before `pii_restore`. A guard that sets `blocks=True` and `passed=False` stops the rest of that call. On input that sets `pre.blocked`. On output that sets `post.blocked` and leaves PII unrestored. Custom stateful `Guard`s must be thread-safe, because the async path runs them on the default thread pool.
 
 `stream_output` feeds chunks of a model reply to the output guards, except `pii_restore`. The default mode is `detect`: each chunk is yielded as it arrives, and the event `text` is the concatenation so far. When `redact_output=True`, both `detect` and `holdback` hold an unstable tail, emit redacted text, and flush any held redacted tail on the completion event. Each chunk scans a tail window of the new chunk plus that overlap, so a keyword split across the boundary is still seen when it fits in the overlap. `max_length` uses the accumulated byte length. A required keyword fails until a tail window has contained it. When the source ends, detect yields one more event with the full-reply check, and that completion event carries any held redacted tail when `redact_output=True`. A chunk event is not rewritten after it is yielded. Builtin output validation records the result and does not stop the stream. When a guard blocks, the iterator yields that chunk's event and stops before it reads the next chunk. `stream_output_async` does the same for an async or plain iterator and runs each check off the event loop. The sync stream, the async plain-iterator path, and an async source all close the caller's source only on that block or on the consumer's `close`/`aclose`. A stream that runs to the end leaves the source open. A chunk that is not `str` raises `TypeError`. If a guard raises mid-stream, the source is left open. That follows from closing the source only on a block or a consumer close. Cancelling the consumer while a plain-iterator `next()` is still running on the worker thread gives `CancelledError`, not `GeneratorExit`. The source is not closed, and that `next()` runs until it returns. With a sync-generator source, a later `close()` can raise "generator already executing". That limit is only on `stream_output_async`. The sync stream has no worker thread. The other public guard and pipeline methods have `_async` variants with the same results. Call `post_process` when you want the placeholder map applied to the finished reply.
 

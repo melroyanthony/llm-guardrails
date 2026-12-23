@@ -20,8 +20,6 @@ NATIVE_FUNCTIONS = (
     "injection_analyse",
     "injection_analyse_batch",
     "injection_list_rules",
-    "bias_score",
-    "bias_score_batch",
     "output_validate",
     "output_validate_batch",
 )

@@ -9,7 +9,7 @@ The public import is `llm_guardrails`. These are the entry points. Behaviour tha
 | Method | What it returns |
 | --- | --- |
 | `pre_process(text)` | `PreProcessResult`: sanitised text, the placeholder map, the injection result, and `blocked` |
-| `post_process(text, pii_mapping=None)` | `PostProcessResult`: restored text, validation, bias, and `blocked`. A block skips restore |
+| `post_process(text, pii_mapping=None)` | `PostProcessResult`: restored text, validation, and `blocked`. A block skips restore |
 | `stream_output(chunks, mode="detect")` | Detect yields one event per chunk, then a completion event with an empty chunk and the full-text check. Holdback withholds the overlap tail until it has been scanned, and does not release that tail when the final check blocks. When `redact_output=True`, both modes hold an unstable tail, emit redacted text, and flush any held redacted tail on the completion event. `pii_restore` does not run |
 | `pre_process_async`, `post_process_async`, `stream_output_async` | The same results. The async methods run the sync work with `asyncio.to_thread` |
 
@@ -26,12 +26,11 @@ The public import is `llm_guardrails`. These are the entry points. Behaviour tha
 | Class | Call |
 | --- | --- |
 | `PIIRedactor` | `redact` returns `(text, mapping)`. The same value reuses one placeholder. `restore` puts the originals back in prose, and leaves placeholders inside URLs, scheme-less links, Markdown links or images, and HTML attributes |
-| `InjectionDetector` | `score`, `detect`, and `analyse`. A per-call `threshold` uses the same 0 to 1 check. `use_ml=True` adds the optional ONNX stage; `model_path` or `FERROGUARD_INJECTION_MODEL` is the local weight directory |
-| `BiasScorer` | `score` returns a score and flags |
-| `OutputValidator` | `validate(text, rules)` checks max length, a top-level JSON `type` and `required`, and keywords |
+| `InjectionDetector` | `score`, `detect`, and `analyse`. A per-call `threshold` uses the same 0 to 1 check. `use_ml=True` adds the optional experimental ONNX stage; `model_path` or `FERROGUARD_INJECTION_MODEL` is the local weight directory |
+| `OutputValidator` | `validate(text, rules)` checks max length, a top-level JSON `type` and `required`, and keywords. The hedging score is `hedging_score` |
 
-Each call has an `_async` variant, and all but `detect` have `_batch`. Each `_core` call copies its inputs and detaches from the interpreter with `Python::detach` before the pure functions run. The batch entry points are `pii_redact_batch`, `pii_restore_batch`, `injection_score_batch`, `injection_candidate_score_batch`, `injection_analyse_batch`, `bias_score_batch`, and `output_validate_batch`. `PIIRedactor`, `InjectionDetector`, `BiasScorer`, and `OutputValidator` expose those as `redact_batch`, `restore_batch`, `score_batch`, `analyse_batch`, and `validate_batch`.
+Each call has an `_async` variant, and all but `detect` have `_batch`. Each `_core` call copies its inputs and detaches from the interpreter with `Python::detach` before the pure functions run. The batch entry points are `pii_redact_batch`, `pii_restore_batch`, `injection_score_batch`, `injection_candidate_score_batch`, `injection_analyse_batch`, and `output_validate_batch`. `PIIRedactor`, `InjectionDetector`, and `OutputValidator` expose those as `redact_batch`, `restore_batch`, `score_batch`, `analyse_batch`, and `validate_batch`.
 
 ## Registry
 
-`GuardRegistry.builtins()` registers `pii`, `injection`, `output_validation`, `bias`, and `pii_restore`. `use_ml=False` is the default. `injection_model_path` and `pii_model_path` select the two ONNX directories when `use_ml=True`. `pipeline.register` adds a `Guard`. `check(text, context=...)` returns a `GuardResult`. A result with `blocks` true and `passed` false stops the rest of that stage.
+`GuardRegistry.builtins()` registers `pii`, `injection`, `output_validation`, and `pii_restore`. Injection scoring is advisory unless `injection_blocking=True`. `use_ml=False` is the default. `injection_model_path` and `pii_model_path` select the two ONNX directories when `use_ml=True`. `pipeline.register` adds a `Guard`. `check(text, context=...)` returns a `GuardResult`. A result with `blocks` true and `passed` false stops the rest of that stage.

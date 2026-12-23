@@ -17,7 +17,6 @@ from pydantic import BaseModel, Field
 from llm_guardrails._stream_scan import StreamMemory, note_window, window_validation
 from llm_guardrails._threads import run_blocking
 from llm_guardrails.action_policy import ActionPolicy, evaluate_call
-from llm_guardrails.bias_scorer import BiasScorer
 from llm_guardrails.injection_detector import InjectionDetector, InjectionResult
 from llm_guardrails.output_validator import OutputValidator, ValidationResult, ValidationRules
 from llm_guardrails.pii_redactor import PIIRedactor
@@ -136,8 +135,9 @@ class GuardRegistry:
         injection_model_path: str | None = None,
         pii_model_path: str | None = None,
         redact_output: bool = False,
+        injection_blocking: bool = False,
     ) -> GuardRegistry:
-        """Build the PII, injection, validation, and bias guards, plus PII restore.
+        """Build the PII, injection, and validation guards, plus PII restore.
 
         ``use_ml`` defaults to false, so the optional ONNX extra is not
         imported. ``injection_model_path`` and ``pii_model_path`` are separate
@@ -149,6 +149,10 @@ class GuardRegistry:
             raise ValueError("injection_model_path and pii_model_path require use_ml=True")
         if not isinstance(redact_output, bool):
             raise TypeError(f"redact_output must be a bool, not {type(redact_output).__name__}")
+        if not isinstance(injection_blocking, bool):
+            raise TypeError(
+                f"injection_blocking must be a bool, not {type(injection_blocking).__name__}"
+            )
         registry = cls()
         registry.register(
             PiiGuard(
@@ -158,9 +162,14 @@ class GuardRegistry:
                 model_path=pii_model_path,
             )
         )
-        registry.register(InjectionGuard(use_ml=use_ml, model_path=injection_model_path))
+        registry.register(
+            InjectionGuard(
+                use_ml=use_ml,
+                model_path=injection_model_path,
+                blocking=injection_blocking,
+            )
+        )
         registry.register(OutputValidationGuard())
-        registry.register(BiasGuard())
         if redact_output:
             registry.register(
                 OutputRedactGuard(
@@ -214,22 +223,32 @@ class PiiGuard(Guard):
 
 
 class InjectionGuard(Guard):
-    """Block when the injection score reaches the context threshold."""
+    """Score injection. Block only when ``blocking`` is true."""
 
     name = "injection"
     stage = GuardStage.INPUT
 
-    def __init__(self, *, use_ml: bool = False, model_path: str | None = None) -> None:
-        """Build the detector at the default threshold."""
+    def __init__(
+        self,
+        *,
+        use_ml: bool = False,
+        model_path: str | None = None,
+        blocking: bool = False,
+    ) -> None:
+        """Build the detector. Blocking stays off unless the caller opts in."""
+        if not isinstance(blocking, bool):
+            raise TypeError(f"blocking must be a bool, not {type(blocking).__name__}")
         self._detector = InjectionDetector(use_ml=use_ml, model_path=model_path)
+        self.blocking = blocking
 
     def check(self, text: str, *, context: GuardContext) -> GuardResult:
-        """Block when the injection score reaches the context threshold."""
+        """Report the injection score. Block only when blocking is opted in."""
         injection = self._detector.analyse(text, threshold=context.injection_threshold)
+        blocked = self.blocking and injection.is_injection
         return GuardResult(
             name=self.name,
-            passed=not injection.is_injection,
-            blocks=injection.is_injection,
+            passed=not blocked,
+            blocks=blocked,
             score=injection.score,
             reason=", ".join(injection.matched_rules),
             text=text,
@@ -254,7 +273,7 @@ class OutputValidationGuard(Guard):
             name=self.name,
             passed=validation.is_valid,
             blocks=False,
-            score=validation.hallucination_score,
+            score=validation.hedging_score,
             text=text,
             extra={"validation": validation},
         )
@@ -269,32 +288,6 @@ class OutputValidationGuard(Guard):
             note_window(context.stream_scan, context.stream_window, context.validation_rules)
             return window_validation(context.stream_scan, context.validation_rules)
         return self._validator.validate(text, context.validation_rules)
-
-
-class BiasGuard(Guard):
-    """Score bias patterns. The score does not stop the pipeline."""
-
-    name = "bias"
-    stage = GuardStage.OUTPUT
-
-    def __init__(self) -> None:
-        """Build the bias scorer."""
-        self._scorer = BiasScorer()
-
-    def check(self, text: str, *, context: GuardContext) -> GuardResult:
-        """Score bias patterns. The score does not stop the pipeline."""
-        scanned = text
-        if context.stream_window is not None and not context.stream_complete:
-            scanned = context.stream_window
-        bias = self._scorer.score(scanned)
-        return GuardResult(
-            name=self.name,
-            passed=True,
-            blocks=False,
-            score=bias.score,
-            text=text,
-            extra={"bias": bias},
-        )
 
 
 class OutputRedactGuard(Guard):

@@ -32,7 +32,7 @@ static HEDGING_PATTERNS: Lazy<Vec<Regex>> = Lazy::new(|| {
         .collect()
 });
 
-fn hallucination_score(text: &str) -> f64 {
+fn hedging_score(text: &str) -> f64 {
     if text.is_empty() {
         return 0.0;
     }
@@ -116,14 +116,14 @@ fn check_json(text: &str, schema_str: &str) -> Vec<Issue> {
 
 /// Validate LLM output text against configurable rules.
 ///
-/// Returns `(is_valid, issues, hallucination_score)`.
+/// Returns `(is_valid, issues, hedging_score)`.
 #[allow(clippy::too_many_arguments)]
 pub fn validate_output(
     text: &str,
     json_schema: Option<&str>,
     max_length: Option<usize>,
-    check_hallucination: bool,
-    hallucination_threshold: f64,
+    check_hedging: bool,
+    hedging_threshold: f64,
     required_keywords: Option<&[String]>,
     blocked_keywords: Option<&[String]>,
 ) -> (bool, Vec<Issue>, f64) {
@@ -151,15 +151,12 @@ pub fn validate_output(
     }
 
     // 3. Hallucination scoring
-    if check_hallucination {
-        h_score = hallucination_score(text);
-        if h_score >= hallucination_threshold {
+    if check_hedging {
+        h_score = hedging_score(text);
+        if h_score >= hedging_threshold {
             issues.push(Issue {
-                rule: "hallucination".into(),
-                message: format!(
-                    "High hedging-language score ({:.2}), possible hallucination",
-                    h_score
-                ),
+                rule: "hedging".into(),
+                message: format!("High hedging-language score ({:.2})", h_score),
                 severity: "warning".into(),
             });
         }
@@ -203,8 +200,8 @@ pub fn validate_output_batch(
     texts: &[String],
     json_schema: Option<&str>,
     max_length: Option<usize>,
-    check_hallucination: bool,
-    hallucination_threshold: f64,
+    check_hedging: bool,
+    hedging_threshold: f64,
     required_keywords: Option<&[String]>,
     blocked_keywords: Option<&[String]>,
 ) -> Vec<(bool, Vec<Issue>, f64)> {
@@ -215,8 +212,8 @@ pub fn validate_output_batch(
                 text,
                 json_schema,
                 max_length,
-                check_hallucination,
-                hallucination_threshold,
+                check_hedging,
+                hedging_threshold,
                 required_keywords,
                 blocked_keywords,
             )
@@ -226,19 +223,19 @@ pub fn validate_output_batch(
 
 /// Validate LLM output text against configurable rules.
 ///
-/// Returns (is_valid, issues_list, hallucination_score) where issues_list
+/// Returns (is_valid, issues_list, hedging_score) where issues_list
 /// is a Python list of dicts with keys: rule, message, severity.
 #[cfg(feature = "python")]
 #[pyfunction]
-#[pyo3(signature = (text, json_schema=None, max_length=None, check_hallucination=true, hallucination_threshold=0.6, required_keywords=None, blocked_keywords=None))]
+#[pyo3(signature = (text, json_schema=None, max_length=None, check_hedging=true, hedging_threshold=0.6, required_keywords=None, blocked_keywords=None))]
 #[allow(clippy::too_many_arguments)] // signature mirrors the Python API
 pub fn output_validate(
     py: Python<'_>,
     text: &str,
     json_schema: Option<&str>,
     max_length: Option<usize>,
-    check_hallucination: bool,
-    hallucination_threshold: f64,
+    check_hedging: bool,
+    hedging_threshold: f64,
     required_keywords: Option<Vec<String>>,
     blocked_keywords: Option<Vec<String>>,
 ) -> PyResult<(bool, Py<PyList>, f64)> {
@@ -249,8 +246,8 @@ pub fn output_validate(
             &text,
             schema.as_deref(),
             max_length,
-            check_hallucination,
-            hallucination_threshold,
+            check_hedging,
+            hedging_threshold,
             required_keywords.as_deref(),
             blocked_keywords.as_deref(),
         )
@@ -260,15 +257,15 @@ pub fn output_validate(
 
 #[cfg(feature = "python")]
 #[pyfunction]
-#[pyo3(signature = (texts, json_schema=None, max_length=None, check_hallucination=true, hallucination_threshold=0.6, required_keywords=None, blocked_keywords=None))]
+#[pyo3(signature = (texts, json_schema=None, max_length=None, check_hedging=true, hedging_threshold=0.6, required_keywords=None, blocked_keywords=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn output_validate_batch(
     py: Python<'_>,
     texts: &Bound<'_, PyAny>,
     json_schema: Option<&str>,
     max_length: Option<usize>,
-    check_hallucination: bool,
-    hallucination_threshold: f64,
+    check_hedging: bool,
+    hedging_threshold: f64,
     required_keywords: Option<Vec<String>>,
     blocked_keywords: Option<Vec<String>>,
 ) -> PyResult<Vec<(bool, Py<PyList>, f64)>> {
@@ -279,8 +276,8 @@ pub fn output_validate_batch(
             &texts,
             schema.as_deref(),
             max_length,
-            check_hallucination,
-            hallucination_threshold,
+            check_hedging,
+            hedging_threshold,
             required_keywords.as_deref(),
             blocked_keywords.as_deref(),
         )
@@ -308,20 +305,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_hallucination_scoring() {
-        let score = hallucination_score("I think this is probably maybe correct.");
+    fn test_hedging_scoring() {
+        let score = hedging_score("I think this is probably maybe correct.");
         assert!(score > 0.0);
     }
 
     #[test]
     fn test_no_hedging() {
-        let score = hallucination_score("Paris is the capital of France.");
+        let score = hedging_score("Paris is the capital of France.");
         assert_eq!(score, 0.0);
     }
 
     #[test]
     fn test_empty_text() {
-        let score = hallucination_score("");
+        let score = hedging_score("");
         assert_eq!(score, 0.0);
     }
 
@@ -364,7 +361,7 @@ mod properties {
 
         #[test]
         fn json_parse_matches_serde(text in short_text()) {
-            let score = hallucination_score(&text);
+            let score = hedging_score(&text);
             prop_assert!((0.0..=1.0).contains(&score));
             let issues = check_json(&text, r#"{"type":"object","required":["ok"]}"#);
             match serde_json::from_str::<serde_json::Value>(&text) {
