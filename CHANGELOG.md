@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.8.1](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.8.1) (2026-12-23)
+
+### Tests
+
+* test(docker): validate sha256 digest pins by format
+
 ## [0.8.0](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.8.0) (2026-12-22)
 
 ### Features
