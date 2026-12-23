@@ -195,6 +195,12 @@ class GuardrailsPipeline:
 
     def guard_action(self, call: object) -> ActionDecision:
         """Check one tool or MCP call. A missing policy denies the call."""
+        with observe_guard("action_policy") as observation:
+            decision = self._guard_action(call)
+            observation.blocked = not decision.allowed
+            return decision
+
+    def _guard_action(self, call: object) -> ActionDecision:
         assert self.registry is not None
         guards = self.registry.for_stage(GuardStage.ACTION)
         if not guards:
