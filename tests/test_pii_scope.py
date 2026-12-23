@@ -1,0 +1,145 @@
+"""Deduped placeholders, conversation scope, and extra PII coverage."""
+
+import pytest
+
+from llm_guardrails.guards import GuardContext, PiiGuard
+from llm_guardrails.pii_redactor import PIIRedactor
+
+
+def _digits(seed: int, width: int) -> str:
+    return f"{seed:0{width}d}"[-width:]
+
+
+def _irish_iban() -> str:
+    bank = "AIBK"
+    sort = _digits(93_1152, 6)
+    account = _digits(12_345_678, 8)
+    bban = f"{bank}{sort}{account}"
+    rearranged = f"{bban}IE00"
+    numeric = "".join(str(ord(ch) - 55) if ch.isalpha() else ch for ch in rearranged)
+    check = 98 - (int(numeric) % 97)
+    return f"IE{check:02d}{bban}"
+
+
+def test_repeated_email_reuses_one_placeholder() -> None:
+    email = "alice@example.com"
+    redacted, mapping = PIIRedactor().redact(f"Mail {email} then {email}.")
+    assert redacted == "Mail <<EMAIL_1>> then <<EMAIL_1>>."
+    assert mapping == {"<<EMAIL_1>>": email}
+
+
+def test_conversation_reuses_placeholder_across_turns() -> None:
+    email = "alice@example.com"
+    guard = PiiGuard()
+    context = GuardContext()
+    first = guard.check(f"Mail {email}.", context=context)
+    second = guard.check(f"Again {email}.", context=context)
+    assert first.text == "Mail <<EMAIL_1>>."
+    assert second.text == "Again <<EMAIL_1>>."
+    assert context.pii_mapping == {"<<EMAIL_1>>": email}
+
+
+def test_new_value_continues_conversation_counter() -> None:
+    guard = PiiGuard()
+    context = GuardContext()
+    guard.check("Mail alice@example.com.", context=context)
+    second = guard.check("Mail bob@example.org.", context=context)
+    assert second.text == "Mail <<EMAIL_2>>."
+    assert context.pii_mapping["<<EMAIL_1>>"] == "alice@example.com"
+    assert context.pii_mapping["<<EMAIL_2>>"] == "bob@example.org"
+
+
+def test_separate_contexts_do_not_share_placeholders() -> None:
+    email = "alice@example.com"
+    guard = PiiGuard()
+    left = GuardContext()
+    right = GuardContext()
+    guard.check(f"Mail {email}.", context=left)
+    other = guard.check("Mail bob@example.org.", context=right)
+    again = guard.check(f"Mail {email}.", context=right)
+    assert other.text == "Mail <<EMAIL_1>>."
+    assert again.text == "Mail <<EMAIL_2>>."
+    assert left.pii_mapping == {"<<EMAIL_1>>": email}
+    assert right.pii_mapping["<<EMAIL_1>>"] == "bob@example.org"
+
+
+def test_ml_path_reuses_placeholder_across_turns(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("llm_guardrails.pii_ml.load_stage", lambda path: _EmptyStage())
+    guard = PiiGuard(use_ml=True, model_path="preseeded")
+    context = GuardContext()
+    email = "alice@example.com"
+    first = guard.check(f"Mail {email}.", context=context)
+    second = guard.check(f"Again {email} and {email}.", context=context)
+    assert first.text == "Mail <<EMAIL_1>>."
+    assert second.text == "Again <<EMAIL_1>> and <<EMAIL_1>>."
+
+
+class _EmptyStage:
+    def person_spans(self, text: str) -> list[tuple[int, int, str]]:
+        del text
+        return []
+
+
+def test_irish_and_uk_phones_are_redacted() -> None:
+    irish = "+353 " + "85 " + _digits(1234567, 7)
+    uk = "+44 " + "7700 " + _digits(900123, 6)
+    redactor = PIIRedactor()
+    irish_text, irish_map = redactor.redact(f"Call {irish} please.")
+    uk_text, uk_map = redactor.redact(f"Call {uk} please.")
+    assert irish not in irish_text
+    assert uk not in uk_text
+    assert any(label.startswith("<<PHONE_") for label in irish_map)
+    assert any(label.startswith("<<PHONE_") for label in uk_map)
+
+
+def test_irish_iban_requires_mod97() -> None:
+    valid = _irish_iban()
+    invalid = f"{valid[:2]}00{valid[4:]}"
+    if invalid == valid:
+        invalid = f"{valid[:2]}01{valid[4:]}"
+    redactor = PIIRedactor()
+    kept, kept_map = redactor.redact(f"Account {invalid}.")
+    redacted, mapping = redactor.redact(f"Account {valid}.")
+    assert kept == f"Account {invalid}."
+    assert kept_map == {}
+    assert valid not in redacted
+    assert mapping["<<IBAN_1>>"] == valid
+
+
+def test_ipv6_is_redacted() -> None:
+    address = "2001:db8::" + hex(1)[2:]
+    redacted, mapping = PIIRedactor().redact(f"Host {address} is up.")
+    assert address not in redacted
+    assert mapping["<<IP_ADDRESS_1>>"] == address
+
+
+def test_dashless_ssn_needs_context() -> None:
+    digits = _digits(123456789, 9)
+    redactor = PIIRedactor()
+    bare, bare_map = redactor.redact(f"Order {digits} shipped.")
+    named, named_map = redactor.redact(f"SSN {digits} on file.")
+    assert bare == f"Order {digits} shipped."
+    assert bare_map == {}
+    assert digits not in named
+    assert named_map["<<SSN_1>>"] == digits
+
+
+def test_unicode_name_needs_context() -> None:
+    name = "José García"
+    redactor = PIIRedactor()
+    bare, bare_map = redactor.redact(f"{name} called.")
+    named, named_map = redactor.redact(f"My name is {name}.")
+    assert bare == f"{name} called."
+    assert bare_map == {}
+    assert name not in named
+    assert named_map["<<NAME_1>>"] == name
+
+
+def test_unix_timestamp_is_not_a_phone() -> None:
+    stamp = "1" + _digits(710_000_000, 9)
+    zero = "0" + _digits(555_123_456, 9)
+    redactor = PIIRedactor()
+    for value in (stamp, zero):
+        redacted, mapping = redactor.redact(f"Seen at {value}.")
+        assert redacted == f"Seen at {value}."
+        assert mapping == {}

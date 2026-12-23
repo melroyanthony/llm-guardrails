@@ -33,10 +33,16 @@ class PIIRedactor:
     A label outside the built-in set raises ``ValueError`` and names the
     unknown label. Card numbers must pass the Luhn check. An SSN whose area
     is ``000``, ``666``, or ``9xx``, whose group is ``00``, or whose serial
-    is ``0000`` is left alone. A name or date of birth is redacted only when
-    a context word such as ``name``, ``born``, ``DOB``, ``Dr.``, or ``Ms.``
-    sits next to it. ``Jane Doe called`` is not redacted. There is no switch
-    that restores the old match of every title-case pair or every date.
+    is ``0000`` is left alone. A dashless nine-digit SSN is redacted only
+    next to ``SSN`` or ``social security``. A name or date of birth is
+    redacted only when a context word such as ``name``, ``born``, ``DOB``,
+    ``Dr.``, or ``Ms.`` sits next to it. ``Jane Doe called`` is not
+    redacted. Names may use Latin letters such as ``José García``. Phones
+    include ``+353`` and ``+44``. Irish IBANs must pass the mod-97 check.
+    IPv6 addresses are redacted. A bare 10-digit number that starts with
+    ``0`` or ``1`` is not treated as a US phone. Repeated values reuse one
+    placeholder. There is no switch that restores the old match of every
+    title-case pair or every date.
 
     For example::
 
@@ -95,11 +101,23 @@ class PIIRedactor:
 
         The first item is the input with each match replaced by
         ``<<LABEL_N>>``. The second is ``{placeholder: original_value}``
-        for ``restore``.
+        for ``restore``. The same value reuses one placeholder.
         """
+        return self._redact(text, None)
+
+    def _redact(
+        self, text: str, existing_mapping: dict[str, str] | None
+    ) -> tuple[str, dict[str, str]]:
+        """Redact ``text``, reusing placeholders from ``existing_mapping``."""
         if self._stage is None:
-            return pii_redact(text, self._allow_entities, self._deny_entities)
-        return _redact_with_names(text, self._allow_entities, self._deny_entities, self._stage)
+            return pii_redact(text, self._allow_entities, self._deny_entities, existing_mapping)
+        return _redact_with_names(
+            text,
+            self._allow_entities,
+            self._deny_entities,
+            self._stage,
+            existing_mapping,
+        )
 
     async def redact_async(self, text: str) -> tuple[str, dict[str, str]]:
         """Async ``redact``. The result matches the sync call."""
@@ -171,11 +189,52 @@ def regex_spans(
     return pii_regex_spans(text, allow, deny)
 
 
+def _placeholder_index(placeholder: str) -> tuple[str, int] | None:
+    if not (placeholder.startswith("<<") and placeholder.endswith(">>")):
+        return None
+    inner = placeholder[2:-2]
+    label, separator, number = inner.rpartition("_")
+    if not separator or not number.isdigit():
+        return None
+    return label, int(number)
+
+
+def _seed_maps(
+    existing: dict[str, str] | None,
+) -> tuple[dict[str, str], dict[str, str], dict[str, int]]:
+    mapping = dict(existing or {})
+    reverse = {value: placeholder for placeholder, value in mapping.items()}
+    counters: dict[str, int] = {}
+    for placeholder in mapping:
+        parsed = _placeholder_index(placeholder)
+        if parsed is None:
+            continue
+        label, index = parsed
+        counters[label] = max(counters.get(label, 0), index)
+    return mapping, reverse, counters
+
+
+def _placeholder_for(
+    label: str,
+    matched: str,
+    reverse: dict[str, str],
+    counters: dict[str, int],
+) -> str:
+    found = reverse.get(matched)
+    if found is not None:
+        return found
+    counters[label] = counters.get(label, 0) + 1
+    placeholder = f"<<{label}_{counters[label]}>>"
+    reverse[matched] = placeholder
+    return placeholder
+
+
 def _redact_with_names(
     text: str,
     allow: tuple[str, ...] | None,
     deny: tuple[str, ...] | None,
     stage: object,
+    existing_mapping: dict[str, str] | None = None,
 ) -> tuple[str, dict[str, str]]:
     regex_only = regex_spans(text, allow, deny)
     spans = list(regex_only)
@@ -185,20 +244,16 @@ def _redact_with_names(
             if _overlaps(start, end, spans):
                 continue
             spans.append((start, end, "NAME", matched))
-    counters: dict[str, int] = {}
-    mapping: dict[str, str] = {}
+    mapping, reverse, counters = _seed_maps(existing_mapping)
     numbered: list[tuple[int, int, str]] = []
     for start, end, label, matched in regex_only:
-        counters[label] = counters.get(label, 0) + 1
-        placeholder = f"<<{label}_{counters[label]}>>"
+        placeholder = _placeholder_for(label, matched, reverse, counters)
         mapping[placeholder] = matched
         numbered.append((start, end, placeholder))
-    name_count = counters.get("NAME", 0)
     ner_names = [span for span in spans if span not in regex_only]
     ner_names.sort(key=lambda item: (item[0], item[1]))
     for start, end, _label, matched in ner_names:
-        name_count += 1
-        placeholder = f"<<NAME_{name_count}>>"
+        placeholder = _placeholder_for("NAME", matched, reverse, counters)
         mapping[placeholder] = matched
         numbered.append((start, end, placeholder))
     result = text

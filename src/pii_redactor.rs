@@ -1,4 +1,6 @@
 use std::collections::{HashMap, HashSet};
+use std::net::Ipv6Addr;
+use std::str::FromStr;
 
 use once_cell::sync::Lazy;
 #[cfg(feature = "python")]
@@ -17,6 +19,10 @@ static PII_PATTERNS: Lazy<Vec<PiiPattern>> = Lazy::new(|| {
             regex: Regex::new(r"\b\d{3}-\d{2}-\d{4}\b").unwrap(),
         },
         PiiPattern {
+            label: "SSN",
+            regex: Regex::new(r"\b\d{9}\b").unwrap(),
+        },
+        PiiPattern {
             label: "CREDIT_CARD",
             regex: Regex::new(r"\b(?:\d[ -]*?){13,19}\b").unwrap(),
         },
@@ -26,7 +32,10 @@ static PII_PATTERNS: Lazy<Vec<PiiPattern>> = Lazy::new(|| {
         },
         PiiPattern {
             label: "PHONE",
-            regex: Regex::new(r"(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b").unwrap(),
+            regex: Regex::new(
+                r"(?:\+353[-.\s]?(?:\d[-.\s]?){7,9}\d|\+44[-.\s]?(?:\d[-.\s]?){8,10}\d|(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4})\b",
+            )
+            .unwrap(),
         },
         PiiPattern {
             label: "IP_ADDRESS",
@@ -36,14 +45,22 @@ static PII_PATTERNS: Lazy<Vec<PiiPattern>> = Lazy::new(|| {
             .unwrap(),
         },
         PiiPattern {
+            label: "IP_ADDRESS",
+            regex: Regex::new(r"(?i)\b(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}\b").unwrap(),
+        },
+        PiiPattern {
             label: "DATE_OF_BIRTH",
             regex: Regex::new(r"\b\d{1,2}[/\-]\d{1,2}[/\-]\d{2,4}\b").unwrap(),
         },
         PiiPattern {
             label: "NAME",
-            // Conservative heuristic: two+ capitalised words (min 2 chars each).
-            // The Python version uses lookbehind which the Rust regex crate does not support.
-            regex: Regex::new(r"\b[A-Z][a-z]{1,}\s[A-Z][a-z]{1,}\b").unwrap(),
+            // Conservative heuristic: two capitalised words, including Latin letters
+            // such as José García. Context gating still applies.
+            regex: Regex::new(r"\b\p{Lu}\p{Ll}+\s\p{Lu}\p{Ll}+\b").unwrap(),
+        },
+        PiiPattern {
+            label: "IBAN",
+            regex: Regex::new(r"\bIE\d{2}[A-Z]{4}\d{14}\b").unwrap(),
         },
     ]
 });
@@ -59,6 +76,9 @@ static NAME_CONTEXT: Lazy<Regex> = Lazy::new(|| {
 
 static DOB_CONTEXT: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)\b(?:born|birth|dob|d\.o\.b)\b").unwrap());
+
+static SSN_CONTEXT: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"(?i)\b(?:ssn|social security)\b").unwrap());
 
 fn normalised_labels(labels: Option<&[String]>) -> Option<HashSet<String>> {
     labels.map(|items| {
@@ -112,6 +132,9 @@ fn luhn_valid(value: &str) -> bool {
 }
 
 fn ssn_valid(value: &str) -> bool {
+    if value.len() == 9 && value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return ssn_parts_valid(&value[0..3], &value[3..5], &value[5..9]);
+    }
     let mut parts = value.split('-');
     let Some(area) = parts.next() else {
         return false;
@@ -125,11 +148,11 @@ fn ssn_valid(value: &str) -> bool {
     if parts.next().is_some() {
         return false;
     }
-    if area == "000" || area == "666" || area.starts_with('9') || group == "00" || serial == "0000"
-    {
-        return false;
-    }
-    true
+    ssn_parts_valid(area, group, serial)
+}
+
+fn ssn_parts_valid(area: &str, group: &str, serial: &str) -> bool {
+    !(area == "000" || area == "666" || area.starts_with('9') || group == "00" || serial == "0000")
 }
 
 fn slice_window(text: &str, start: usize, end: usize) -> &str {
@@ -160,12 +183,63 @@ fn touches_ascii_digit(text: &str, start: usize, end: usize) -> bool {
 fn match_accepted(label: &str, matched: &str, text: &str, start: usize, end: usize) -> bool {
     match label {
         "CREDIT_CARD" => luhn_valid(matched),
-        "SSN" => ssn_valid(matched),
-        "PHONE" => !touches_ascii_digit(text, start, end),
+        "SSN" => ssn_accepted(matched, text, start, end),
+        "PHONE" => phone_accepted(matched, text, start, end),
         "NAME" => has_context(text, start, end, &NAME_CONTEXT),
         "DATE_OF_BIRTH" => has_context(text, start, end, &DOB_CONTEXT),
+        "IP_ADDRESS" => ip_accepted(matched),
+        "IBAN" => iban_mod97_valid(matched),
         _ => true,
     }
+}
+
+fn ssn_accepted(matched: &str, text: &str, start: usize, end: usize) -> bool {
+    if !ssn_valid(matched) {
+        return false;
+    }
+    if matched.len() == 9 {
+        return has_context(text, start, end, &SSN_CONTEXT);
+    }
+    true
+}
+
+fn phone_accepted(matched: &str, text: &str, start: usize, end: usize) -> bool {
+    if touches_ascii_digit(text, start, end) {
+        return false;
+    }
+    let digits: String = matched.chars().filter(|ch| ch.is_ascii_digit()).collect();
+    !(digits.len() == 10 && (digits.starts_with('0') || digits.starts_with('1')))
+}
+
+fn ip_accepted(matched: &str) -> bool {
+    if matched.contains(':') {
+        return Ipv6Addr::from_str(matched).is_ok();
+    }
+    true
+}
+
+fn iban_mod97_valid(matched: &str) -> bool {
+    let compact: String = matched
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .map(|ch| ch.to_ascii_uppercase())
+        .collect();
+    if compact.len() != 22 || !compact.starts_with("IE") {
+        return false;
+    }
+    let rearranged = format!("{}{}", &compact[4..], &compact[..4]);
+    let mut remainder = 0u32;
+    for ch in rearranged.chars() {
+        if let Some(digit) = ch.to_digit(10) {
+            remainder = (remainder * 10 + digit) % 97;
+        } else if ch.is_ascii_alphabetic() {
+            let value = u32::from(ch) - u32::from(b'A') + 10;
+            remainder = (remainder * 100 + value) % 97;
+        } else {
+            return false;
+        }
+    }
+    remainder == 1
 }
 
 #[cfg(any(test, feature = "python"))]
@@ -319,11 +393,24 @@ pub fn redact_text(
     allow_entities: Option<&[String]>,
     deny_entities: Option<&[String]>,
 ) -> (String, HashMap<String, String>) {
+    redact_text_from(text, allow_entities, deny_entities, None)
+}
+
+pub fn redact_text_from(
+    text: &str,
+    allow_entities: Option<&[String]>,
+    deny_entities: Option<&[String]>,
+    existing: Option<&HashMap<String, String>>,
+) -> (String, HashMap<String, String>) {
     let allow = normalised_labels(allow_entities);
     let deny = normalised_labels(deny_entities);
     let mut result = text.to_string();
     let mut mapping = HashMap::new();
-    let mut counters: HashMap<&str, usize> = HashMap::new();
+    let mut reverse = HashMap::new();
+    let mut counters: HashMap<String, usize> = HashMap::new();
+    if let Some(prior) = existing {
+        seed_conversation_maps(prior, &mut mapping, &mut reverse, &mut counters);
+    }
 
     for pattern in PII_PATTERNS.iter() {
         if !entity_enabled(pattern.label, &allow, &deny) {
@@ -344,12 +431,10 @@ pub fn redact_text(
             .map(|found| (found.start(), found.end(), found.as_str().to_string()))
             .collect();
 
-        // Assign counter values in forward (left-to-right) order.
+        // Reuse a placeholder when the same value is already mapped.
         let mut replacements: Vec<(usize, usize, String, String)> = Vec::new();
         for (start, end, original) in &matches {
-            let count = counters.entry(pattern.label).or_insert(0);
-            *count += 1;
-            let placeholder = format!("<<{}_{}>>", pattern.label, count);
+            let placeholder = placeholder_for(pattern.label, original, &mut reverse, &mut counters);
             replacements.push((*start, *end, placeholder, original.clone()));
         }
 
@@ -363,6 +448,47 @@ pub fn redact_text(
     (result, mapping)
 }
 
+fn seed_conversation_maps(
+    prior: &HashMap<String, String>,
+    mapping: &mut HashMap<String, String>,
+    reverse: &mut HashMap<String, String>,
+    counters: &mut HashMap<String, usize>,
+) {
+    for (placeholder, value) in prior {
+        mapping.insert(placeholder.clone(), value.clone());
+        reverse
+            .entry(value.clone())
+            .or_insert_with(|| placeholder.clone());
+        if let Some((label, index)) = placeholder_label_index(placeholder) {
+            let slot = counters.entry(label).or_insert(0);
+            *slot = (*slot).max(index);
+        }
+    }
+}
+
+fn placeholder_for(
+    label: &str,
+    original: &str,
+    reverse: &mut HashMap<String, String>,
+    counters: &mut HashMap<String, usize>,
+) -> String {
+    if let Some(existing) = reverse.get(original) {
+        return existing.clone();
+    }
+    let count = counters.entry(label.to_string()).or_insert(0);
+    *count += 1;
+    let placeholder = format!("<<{label}_{count}>>");
+    reverse.insert(original.to_string(), placeholder.clone());
+    placeholder
+}
+
+fn placeholder_label_index(placeholder: &str) -> Option<(String, usize)> {
+    let inner = placeholder.strip_prefix("<<")?.strip_suffix(">>")?;
+    let (label, number) = inner.rsplit_once('_')?;
+    let index = number.parse().ok()?;
+    Some((label.to_string(), index))
+}
+
 /// Redact PII from text, returning (redacted_text, {placeholder: original}).
 ///
 /// `allow_entities`, when set, limits detection to those labels. An empty list
@@ -372,17 +498,25 @@ pub fn redact_text(
 /// the Luhn check.
 #[cfg(feature = "python")]
 #[pyfunction]
-#[pyo3(signature = (text, allow_entities=None, deny_entities=None))]
+#[pyo3(signature = (text, allow_entities=None, deny_entities=None, existing_mapping=None))]
 pub fn pii_redact(
     py: Python<'_>,
     text: &str,
     allow_entities: Option<Vec<String>>,
     deny_entities: Option<Vec<String>>,
+    existing_mapping: Option<HashMap<String, String>>,
 ) -> PyResult<(String, HashMap<String, String>)> {
     validate_entity_lists(allow_entities.as_deref(), deny_entities.as_deref())
         .map_err(pyo3::exceptions::PyValueError::new_err)?;
     let text = text.to_owned();
-    Ok(py.detach(move || redact_text(&text, allow_entities.as_deref(), deny_entities.as_deref())))
+    Ok(py.detach(move || {
+        redact_text_from(
+            &text,
+            allow_entities.as_deref(),
+            deny_entities.as_deref(),
+            existing_mapping.as_ref(),
+        )
+    }))
 }
 
 /// Regex spans as Python ``str`` character indices.
@@ -495,7 +629,7 @@ fn placeholder_block_flags(text: &str) -> Vec<bool> {
                     && index >= ref_ranges[range_index].0
                     && index < ref_ranges[range_index].1;
                 let prefix = &text[token_start..index];
-                if url_prefix_blocks(prefix) {
+                if !token_blocked && url_prefix_blocks(prefix) {
                     token_blocked = true;
                 }
                 flags.push(html.blocks_restore() || md_depth > 0 || in_ref || token_blocked);
@@ -910,6 +1044,37 @@ mod tests {
         assert!(!redacted.contains("alice@example.com"));
         assert!(redacted.contains("<<EMAIL_1>>"));
         assert_eq!(mapping["<<EMAIL_1>>"], "alice@example.com");
+    }
+
+    #[test]
+    fn repeated_values_reuse_one_placeholder() {
+        let (redacted, mapping) = redact("Mail alice@example.com then alice@example.com.");
+        assert_eq!(redacted, "Mail <<EMAIL_1>> then <<EMAIL_1>>.");
+        assert_eq!(mapping.len(), 1);
+        assert_eq!(mapping["<<EMAIL_1>>"], "alice@example.com");
+    }
+
+    #[test]
+    fn conversation_mapping_continues_counters() {
+        let first = redact("Mail alice@example.com.");
+        let (redacted, mapping) = redact_text_from(
+            "Mail bob@example.org and alice@example.com.",
+            None,
+            None,
+            Some(&first.1),
+        );
+        assert_eq!(redacted, "Mail <<EMAIL_2>> and <<EMAIL_1>>.");
+        assert_eq!(mapping["<<EMAIL_1>>"], "alice@example.com");
+        assert_eq!(mapping["<<EMAIL_2>>"], "bob@example.org");
+    }
+
+    #[test]
+    fn unix_timestamp_is_not_a_phone() {
+        let stamp = format!("1{:09}", 710_000_000);
+        let text = format!("Seen at {stamp}.");
+        let (redacted, mapping) = redact(&text);
+        assert_eq!(redacted, text);
+        assert!(mapping.is_empty());
     }
 
     #[test]

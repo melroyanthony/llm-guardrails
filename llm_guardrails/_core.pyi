@@ -8,6 +8,7 @@ def pii_redact(
     text: str,
     allow_entities: list[str] | tuple[str, ...] | None = None,
     deny_entities: list[str] | tuple[str, ...] | None = None,
+    existing_mapping: dict[str, str] | None = None,
 ) -> tuple[str, dict[str, str]]: ...
 def pii_redact_batch(
     texts: list[str] | tuple[str, ...],
