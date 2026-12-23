@@ -9,9 +9,10 @@ on:
 permissions: {}
 
 concurrency:
-  group: docs-${{ github.workflow }}-${{ github.ref }}
-  # A later push to main must not cancel an in-progress Pages deploy.
-  cancel-in-progress: ${{ github.event_name != 'push' }}
+  group: docs-${{ github.event_name }}-${{ github.ref }}
+  # Pull request builds can replace each other. Push and dispatch stay separate
+  # so a manual run cannot cancel an in-progress main deploy.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -53,7 +54,7 @@ jobs:
         run: uv run python docs/examples/quickstart.py
 
       - name: Build the site
-        run: uv run mkdocs build --strict
+        run: uv run zensical build --clean --strict
 
       - name: Check links and the project base path
         run: uv run python scripts/check_docs_site.py
@@ -70,6 +71,9 @@ jobs:
   deploy:
     name: Deploy GitHub Pages
     needs: build
+    concurrency:
+      group: docs-pages-deploy
+      cancel-in-progress: false
     if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/heads/release/'))
     runs-on: ubuntu-latest
     timeout-minutes: 10

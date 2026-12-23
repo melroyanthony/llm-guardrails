@@ -10,10 +10,17 @@ The distribution name and the import name are different.
 
 Python 3.11, 3.12, 3.13, or 3.14. The checks run in Rust on the stable channel in `rust-toolchain.toml`, with the `regex` crate. [PyO3](https://pyo3.rs/) and [maturin](https://www.maturin.rs/) build `llm_guardrails._core`. The Python side of each guard uses Pydantic v2 models.
 
-```bash
-pip install ferroguard
-uv add ferroguard
-```
+=== "pip"
+
+    ```bash
+    pip install ferroguard
+    ```
+
+=== "uv"
+
+    ```bash
+    uv add ferroguard
+    ```
 
 ```python
 import llm_guardrails

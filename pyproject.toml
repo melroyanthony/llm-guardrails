@@ -55,7 +55,7 @@ dev = [
     "ruff>=0.4,<1.0",
 ]
 docs = [
-    "mkdocs-material==9.8.3",
+    "zensical==0.1.7",
 ]
 
 [project.urls]

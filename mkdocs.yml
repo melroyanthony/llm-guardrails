@@ -12,12 +12,18 @@ copyright: Copyright &copy; 2026 Melroy Anthony
 
 theme:
   name: material
+  variant: modern
   logo: assets/brand/icon-dark.svg
   favicon: assets/brand/icon.svg
   font: false
   features:
     - content.code.copy
+    - content.code.select
+    - content.tabs.link
     - navigation.tabs
+    - navigation.footer
+    - navigation.path
+    - navigation.instant
     - navigation.top
     - search.suggest
     - toc.follow
@@ -51,6 +57,8 @@ markdown_extensions:
   - pymdownx.inlinehilite
   - pymdownx.snippets:
       base_path: docs
+  - pymdownx.tabbed:
+      alternate_style: true
   - pymdownx.superfences:
       custom_fences:
         - name: mermaid
@@ -60,12 +68,14 @@ markdown_extensions:
 nav:
   - Home: index.md
   - Install: install.md
-  - Guards: guides/guards.md
-  - Limits: guides/limits.md
-  - Eval: guides/eval.md
-  - OWASP: guides/owasp.md
-  - Reference: reference.md
-  - Demo: demo.md
+  - Guides:
+      - Guards: guides/guards.md
+      - Limits: guides/limits.md
+      - Eval: guides/eval.md
+      - OWASP: guides/owasp.md
+  - Reference:
+      - API & CLI: reference.md
+      - Demo: demo.md
 
 plugins:
   - search

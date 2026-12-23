@@ -2,35 +2,9 @@
 
 `GuardrailsPipeline` runs the guards in-process. Construct it with the switches you want. Nothing in the library reads `.env-template`.
 
-```mermaid
-flowchart TB
-    subgraph python [Python]
-        API[api.main]
-        CTX[guard_context]
-        PIPE[GuardrailsPipeline]
-        ACT[guard_action]
-        INJ[InjectionDetector]
-    end
-    subgraph optional [Optional]
-        ONNX[ONNX stages]
-        SEC[secrets scan]
-        OTEL[OpenTelemetry]
-    end
-    subgraph rust [Rust]
-        CORE[llm_guardrails._core]
-    end
-    API --> PIPE
-    CTX --> INJ
-    PIPE --> ACT
-    PIPE -.-> ONNX
-    PIPE -.-> SEC
-    PIPE -.-> OTEL
-    PIPE --> CORE
-    ACT --> CORE
-    SEC --> CORE
-```
+![Ferroguard pipeline](../assets/pipeline.svg)
 
-`GuardrailsPipeline` runs `PIIRedactor`, `InjectionDetector`, `OutputValidator`, and `BiasScorer`. `guard_context` uses the same `InjectionDetector`. Solid arrows are the default path. Dashed arrows are optional: `OnnxNameStage` and `OnnxInjectionStage` run when `use_ml=True`, `redact_secrets` runs when `redact_output=True`, and `observe_guard` records a span only when `ferroguard[otel]` is installed. `stream_output` runs the output guards on a tail window and does not restore placeholders. The Rust modules behind `_core` are `pii_redactor`, `injection_detector`, `secrets`, `output_validator`, `bias_scorer`, and `action_policy`.
+`GuardrailsPipeline` runs `PIIRedactor`, `InjectionDetector`, `OutputValidator`, and `BiasScorer`. `guard_context` uses the same `InjectionDetector`. Dashed paths are optional: `OnnxNameStage` and `OnnxInjectionStage` run when `use_ml=True`, `redact_secrets` runs when `redact_output=True`, and `observe_guard` records a span only when `ferroguard[otel]` is installed. `stream_output` runs the output guards on a tail window and does not restore placeholders. The Rust modules behind `_core` are `pii_redactor`, `injection_detector`, `secrets`, `output_validator`, `bias_scorer`, and `action_policy`.
 
 | Switch | Default | What it does |
 | --- | --- | --- |
