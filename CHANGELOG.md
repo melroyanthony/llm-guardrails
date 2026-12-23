@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.8.5](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.8.5) (2026-12-23)
+
+### Documentation
+
+* docs(pages): fix light-mode header search and source contrast
+
 ## [0.8.4](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.8.4) (2026-12-23)
 
 ### Documentation
