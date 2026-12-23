@@ -240,14 +240,18 @@ def caller_key(request: Request) -> str:
     """Return the per-caller store key.
 
     The direct socket client IP is the key. ``X-Forwarded-For`` is used only
-    when that socket peer is in ``TRUSTED_PROXY_HOSTS``.
+    when that socket peer is in ``TRUSTED_PROXY_HOSTS``. The header is walked
+    right to left, and the first hop that is not a trusted proxy is the key.
     """
     peer = request.client.host if request.client is not None else "unknown"
     if peer not in TRUSTED_PROXY_HOSTS:
         return peer
     forwarded = request.headers.get("x-forwarded-for", "")
-    first = forwarded.split(",", 1)[0].strip()
-    return first or peer
+    for entry in reversed(forwarded.split(",")):
+        candidate = entry.strip()
+        if candidate and candidate not in TRUSTED_PROXY_HOSTS:
+            return candidate
+    return peer
 
 
 def _remember_mapping(mapping: dict[str, str], caller: str) -> str | None:

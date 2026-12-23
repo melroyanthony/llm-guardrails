@@ -723,3 +723,45 @@ def test_evicted_mapping_id_is_an_explicit_error(client: TestClient):
             max_entry_bytes=main.MAX_MAPPING_ENTRY_BYTES,
             max_per_key=main.MAX_MAPPING_PER_KEY,
         )
+
+
+def _caller_request(peer: str, forwarded: str | None):
+    from starlette.requests import Request
+
+    headers: list[tuple[bytes, bytes]] = []
+    if forwarded is not None:
+        headers.append((b"x-forwarded-for", forwarded.encode("latin-1")))
+    return Request(
+        {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/",
+            "raw_path": b"/",
+            "query_string": b"",
+            "headers": headers,
+            "client": (peer, 50000),
+            "server": ("testserver", 80),
+        }
+    )
+
+
+def test_trusted_proxy_walks_forwarded_for_from_the_right():
+    main.TRUSTED_PROXY_HOSTS = frozenset({"testclient", "192.0.2.2"})
+    try:
+        spoofed = main.caller_key(_caller_request("testclient", "203.0.113.99, 198.51.100.7"))
+        hopped = main.caller_key(
+            _caller_request("testclient", "203.0.113.99, 198.51.100.7, 192.0.2.2")
+        )
+        empty = main.caller_key(_caller_request("testclient", ""))
+        trusted_only = main.caller_key(_caller_request("testclient", "192.0.2.2, 192.0.2.2"))
+        missing = main.caller_key(_caller_request("testclient", None))
+        assert spoofed == "198.51.100.7"
+        assert hopped == "198.51.100.7"
+        assert empty == "testclient"
+        assert trusted_only == "testclient"
+        assert missing == "testclient"
+    finally:
+        main.TRUSTED_PROXY_HOSTS = frozenset()
