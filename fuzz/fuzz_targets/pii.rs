@@ -1,6 +1,6 @@
 #![no_main]
 
-use _core::{pii_restore, redact_text};
+use _core::{next_placeholder, pii_restore, redact_text, restore_blocked_at};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -8,9 +8,40 @@ fuzz_target!(|data: &[u8]| {
     let (redacted, mapping) = redact_text(&text, None, None);
     let restored = pii_restore(&redacted, &mapping);
     // Placeholders are `<<LABEL_N>>`. An input that already contains `<<`
-    // can collide with one, so the round trip is only required when the
-    // input has none. Redactions still have to come back exactly.
-    if !text.contains("<<") {
+    // can collide with one, so the restore contract is only required when
+    // the input has none.
+    if text.contains("<<") {
+        return;
+    }
+
+    // Same invariant as the `pii_redactor` property test: a blocked
+    // placeholder stays redacted, and an unblocked placeholder restores.
+    // `#149` leaves placeholders unrestored inside URLs, Markdown, and
+    // HTML attributes. Unblocked prose, including `<::` and
+    // `<alice@example.com`, still has to round-trip exactly.
+    let mut cursor = 0;
+    let mut expected = String::new();
+    let mut blocked_any = false;
+    while let Some((start, end)) = next_placeholder(&redacted, cursor) {
+        expected.push_str(&redacted[cursor..start]);
+        let placeholder = &redacted[start..end];
+        match mapping.get(placeholder) {
+            Some(_) if restore_blocked_at(&redacted, start) => {
+                blocked_any = true;
+                expected.push_str(placeholder);
+                assert!(restored.contains(placeholder));
+            }
+            Some(original) => {
+                expected.push_str(original);
+                assert!(restored.contains(original.as_str()));
+            }
+            None => expected.push_str(placeholder),
+        }
+        cursor = end;
+    }
+    expected.push_str(&redacted[cursor..]);
+    assert_eq!(restored, expected);
+    if !blocked_any {
         assert_eq!(restored, text.as_ref());
     }
 });

@@ -33,7 +33,14 @@ static PII_PATTERNS: Lazy<Vec<PiiPattern>> = Lazy::new(|| {
         PiiPattern {
             label: "PHONE",
             regex: Regex::new(
-                r"(?:\+353[-.\s]?(?:\d[-.\s]?){7,9}\d|\+44[-.\s]?(?:\d[-.\s]?){8,10}\d|(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4})\b",
+                r"(?:\+353[-.\s]?(?:\(0\)\s?)?(?:\d[-.\s]?){7,9}\d|\+44[-.\s]?(?:\(0\)\s?)?(?:\d[-.\s]?){8,10}\d|(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4})\b",
+            )
+            .unwrap(),
+        },
+        PiiPattern {
+            label: "IP_ADDRESS",
+            regex: Regex::new(
+                r"(?i)(?:[0-9a-f]{0,4}:){2,7}(?:(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)|[0-9a-f]{0,4})",
             )
             .unwrap(),
         },
@@ -43,10 +50,6 @@ static PII_PATTERNS: Lazy<Vec<PiiPattern>> = Lazy::new(|| {
                 r"\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\b",
             )
             .unwrap(),
-        },
-        PiiPattern {
-            label: "IP_ADDRESS",
-            regex: Regex::new(r"(?i)(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}").unwrap(),
         },
         PiiPattern {
             label: "DATE_OF_BIRTH",
@@ -60,7 +63,7 @@ static PII_PATTERNS: Lazy<Vec<PiiPattern>> = Lazy::new(|| {
         },
         PiiPattern {
             label: "IBAN",
-            regex: Regex::new(r"\bIE\d{2} ?[A-Z]{4}(?: ?\d{4}){3} ?\d{2}\b").unwrap(),
+            regex: Regex::new(r"(?i)\bIE\d{2} ?[A-Z]{4}(?: ?\d{4}){3} ?\d{2}\b").unwrap(),
         },
     ]
 });
@@ -217,8 +220,13 @@ fn phone_accepted(matched: &str, text: &str, start: usize, end: usize) -> bool {
 
 fn ip_accepted(matched: &str, text: &str, start: usize, end: usize) -> bool {
     if matched.contains(':') {
+        if !matched.bytes().any(|byte| byte.is_ascii_hexdigit()) {
+            return false;
+        }
         return ipv6_bounded(text, start, end) && Ipv6Addr::from_str(matched).is_ok();
     }
+    // IPv6, including `::ffff:192.0.2.1`, is accepted first. A leftover IPv4
+    // after `:` such as `host:192.0.2.1` is still an address.
     true
 }
 
@@ -582,14 +590,8 @@ pub fn pii_restore(text: &str, mapping: &HashMap<String, String>) -> String {
     let mut flag_index = 0;
     let mut result = String::with_capacity(text.len());
     let mut cursor = 0;
-    while let Some(relative) = text[cursor..].find("<<") {
-        let start = cursor + relative;
+    while let Some((start, end)) = next_placeholder(text, cursor) {
         result.push_str(&text[cursor..start]);
-        let Some(close) = text[start + 2..].find(">>") else {
-            result.push_str(&text[start..]);
-            return result;
-        };
-        let end = start + 2 + close + 2;
         let placeholder = &text[start..end];
         let blocked = flags.get(flag_index).copied().unwrap_or(false);
         flag_index += 1;
@@ -618,6 +620,32 @@ impl HtmlScan {
     }
 }
 
+fn placeholder_opens_at(bytes: &[u8], index: usize) -> bool {
+    index + 1 < bytes.len()
+        && bytes[index] == b'<'
+        && bytes[index + 1] == b'<'
+        && (index + 2 >= bytes.len() || bytes[index + 2] != b'<')
+}
+
+/// Next `<<LABEL_N>>` span at or after `cursor`.
+///
+/// A run of `<` opens on the last `<<` before the label, so `<<<EMAIL_1>>`
+/// is `"<"` plus the placeholder. Hidden from the public docs; the fuzz
+/// target uses the same scan as restore.
+#[doc(hidden)]
+pub fn next_placeholder(text: &str, cursor: usize) -> Option<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let mut index = cursor;
+    while index + 1 < bytes.len() {
+        if placeholder_opens_at(bytes, index) {
+            let close = text[index + 2..].find(">>")?;
+            return Some((index, index + 2 + close + 2));
+        }
+        index += 1;
+    }
+    None
+}
+
 fn placeholder_block_flags(text: &str) -> Vec<bool> {
     let bytes = text.as_bytes();
     let ref_ranges = reference_definition_block_ranges(text);
@@ -631,7 +659,7 @@ fn placeholder_block_flags(text: &str) -> Vec<bool> {
     let mut index = 0usize;
 
     while index < bytes.len() {
-        if bytes[index] == b'<' && index + 1 < bytes.len() && bytes[index + 1] == b'<' {
+        if placeholder_opens_at(bytes, index) {
             if let Some(close) = text[index + 2..].find(">>") {
                 let end = index + 2 + close + 2;
                 while range_index < ref_ranges.len() && ref_ranges[range_index].1 <= index {
@@ -978,21 +1006,21 @@ fn parse_link_title(line: &str, start: usize) -> Option<usize> {
     None
 }
 
-#[cfg(test)]
-fn restore_blocked_at(text: &str, start: usize) -> bool {
+/// Whether restore leaves the placeholder that opens at `start`.
+///
+/// Hidden from the public docs; the fuzz target uses the same `#149` guard
+/// as `pii_restore`.
+#[doc(hidden)]
+pub fn restore_blocked_at(text: &str, start: usize) -> bool {
     let flags = placeholder_block_flags(text);
     let mut cursor = 0;
     let mut flag_index = 0;
-    while let Some(relative) = text[cursor..].find("<<") {
-        let found = cursor + relative;
-        let Some(close) = text[found + 2..].find(">>") else {
-            break;
-        };
+    while let Some((found, end)) = next_placeholder(text, cursor) {
         if found == start {
             return flags.get(flag_index).copied().unwrap_or(false);
         }
         flag_index += 1;
-        cursor = found + 2 + close + 2;
+        cursor = end;
     }
     false
 }
@@ -1087,6 +1115,95 @@ mod tests {
         let (redacted, mapping) = redact(&text);
         assert_eq!(redacted, text);
         assert!(mapping.is_empty());
+    }
+
+    fn assert_round_trip(text: &str) {
+        let (redacted, mapping) = redact(text);
+        assert_eq!(
+            pii_restore(&redacted, &mapping),
+            text,
+            "{text} -> {redacted}"
+        );
+    }
+
+    #[test]
+    fn fuzz_angle_colon_round_trips() {
+        assert_round_trip("<::");
+        assert_round_trip("::");
+        assert_round_trip("foo::bar");
+        assert_round_trip("<alice@example.com");
+        assert_round_trip("<555-123-4567");
+    }
+
+    #[test]
+    fn ipv4_mapped_ipv6_is_one_address() {
+        let address = format!("::ffff:192.0.2.{}", 1);
+        let text = format!("Host {address} is up.");
+        let (redacted, mapping) = redact(&text);
+        assert_eq!(redacted, "Host <<IP_ADDRESS_1>> is up.");
+        assert_eq!(mapping["<<IP_ADDRESS_1>>"], address);
+        assert_eq!(pii_restore(&redacted, &mapping), text);
+
+        let compatible = format!("::192.0.2.{}", 1);
+        let compatible_text = format!("Host {compatible} is up.");
+        let (compatible_redacted, compatible_mapping) = redact(&compatible_text);
+        assert_eq!(compatible_redacted, "Host <<IP_ADDRESS_1>> is up.");
+        assert_eq!(compatible_mapping["<<IP_ADDRESS_1>>"], compatible);
+        assert_eq!(
+            pii_restore(&compatible_redacted, &compatible_mapping),
+            compatible_text
+        );
+    }
+
+    #[test]
+    fn ipv4_after_a_label_colon_is_redacted() {
+        for prefix in ["host", "ip"] {
+            let address = format!("192.0.2.{}", 1);
+            let text = format!("{prefix}:{address}");
+            let (redacted, mapping) = redact(&text);
+            assert!(!redacted.contains(&address), "{text} -> {redacted}");
+            assert_eq!(mapping["<<IP_ADDRESS_1>>"], address);
+            assert_eq!(pii_restore(&redacted, &mapping), text);
+        }
+    }
+
+    fn irish_iban() -> String {
+        let bban = format!("AIBK{:06}{:08}", 931_152, 12_345_678);
+        let rearranged = format!("{bban}IE00");
+        let numeric: String = rearranged
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphabetic() {
+                    (u32::from(ch) - u32::from(b'A') + 10).to_string()
+                } else {
+                    ch.to_string()
+                }
+            })
+            .collect();
+        let check = 98 - (numeric.parse::<u128>().expect("iban digits") % 97);
+        format!("IE{check:02}{bban}")
+    }
+
+    #[test]
+    fn lowercase_irish_iban_is_redacted() {
+        let compact = irish_iban();
+        assert!(iban_mod97_valid(&compact));
+        let lower = compact.to_ascii_lowercase();
+        let text = format!("Account {lower}.");
+        let (redacted, mapping) = redact(&text);
+        assert!(!redacted.contains(&lower));
+        assert_eq!(mapping["<<IBAN_1>>"], lower);
+        assert_eq!(pii_restore(&redacted, &mapping), text);
+    }
+
+    #[test]
+    fn irish_phone_accepts_optional_trunk_zero() {
+        let phone = format!("+353 (0)85 {}", "1234567");
+        let text = format!("Call {phone} please.");
+        let (redacted, mapping) = redact(&text);
+        assert!(!redacted.contains(&phone));
+        assert!(mapping.values().any(|value| value == &phone));
+        assert_eq!(pii_restore(&redacted, &mapping), text);
     }
 
     #[test]
@@ -1508,12 +1625,7 @@ mod properties {
             }
             let restored = pii_restore(&redacted, &mapping);
             let mut cursor = 0;
-            while let Some(relative) = redacted[cursor..].find("<<") {
-                let start = cursor + relative;
-                let Some(close) = redacted[start + 2..].find(">>") else {
-                    break;
-                };
-                let end = start + 2 + close + 2;
+            while let Some((start, end)) = next_placeholder(&redacted, cursor) {
                 let placeholder = &redacted[start..end];
                 if let Some(original) = mapping.get(placeholder) {
                     if restore_blocked_at(&redacted, start) {
