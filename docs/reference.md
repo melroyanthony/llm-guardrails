@@ -9,7 +9,7 @@ The public import is `llm_guardrails`. These are the entry points. Behaviour tha
 | Method | What it returns |
 | --- | --- |
 | `pre_process(text)` | `PreProcessResult`: sanitised text, the placeholder map, the injection result, and `blocked` |
-| `post_process(text, pii_mapping=None)` | `PostProcessResult`: restored text, validation, and bias |
+| `post_process(text, pii_mapping=None)` | `PostProcessResult`: restored text, validation, bias, and `blocked`. A block skips restore |
 | `stream_output(chunks, mode="detect")` | Detect yields one event per chunk, then a completion event with an empty chunk and the full-text check. Holdback withholds the overlap tail until it has been scanned, and does not release that tail when the final check blocks. When `redact_output=True`, both modes hold an unstable tail, emit redacted text, and flush any held redacted tail on the completion event. `pii_restore` does not run |
 | `pre_process_async`, `post_process_async`, `stream_output_async` | The same results. The async methods run the sync work with `asyncio.to_thread` |
 

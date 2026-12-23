@@ -158,11 +158,12 @@ _REDACT_RIGHT_CONTEXT = 24
 MAX_PRIVATE_KEY_HOLD = 65_536
 
 # A suffix that can still grow into a match, or still change a word boundary.
-_OPEN_SUFFIXES = (
-    re.compile(r"[A-Za-z0-9._%+-]+(?:@[A-Za-z0-9.-]*)?$"),
+_EMAIL_WORD_OPEN = re.compile(r"[A-Za-z0-9._%+-]+(?:@[A-Za-z0-9.-]*)?$")
+_EMAIL_AT_OPEN = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]*$")
+_NAME_OPEN = re.compile(r"[A-Z][a-z]*(?:\s+[A-Z][a-z]*)?\s*$")
+_COMMON_OPEN_SUFFIXES = (
     re.compile(r"\+?[\d(][\d ().+-]*$"),
     re.compile(r"\d{1,2}(?:[/-]\d{0,2}(?:[/-]\d{0,4})?)?$"),
-    re.compile(r"[A-Z][a-z]*(?:\s+[A-Z][a-z]*)?\s*$"),
     re.compile(r"(?i)(?:authorization\s*:?\s*)?bearer(?:\s+[A-Za-z0-9_\-.=]*)?$"),
     re.compile(
         r"(?i)(?:api[_-]?key|secret(?:_key)?|access[_-]?token)"
@@ -181,6 +182,9 @@ _OPEN_SUFFIXES = (
     re.compile(r"(?i)\bauthorization\s*:?\s*$"),
     re.compile(r"<<[A-Z0-9_]*>{0,2}$"),
 )
+_OPEN_SUFFIXES = (_EMAIL_WORD_OPEN, _NAME_OPEN, *_COMMON_OPEN_SUFFIXES)
+# Preview requires '@' so a capitalized word such as STOP stays visible to a blocking stream guard.
+_SECRET_OPEN_SUFFIXES = (_EMAIL_AT_OPEN, *_COMMON_OPEN_SUFFIXES)
 _PRIVATE_BEGIN = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
 _PRIVATE_END = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
 _OPEN_CONTINUE = re.compile(r"^[A-Za-z0-9._%+\-@=:/'\"\\<>]*$")
@@ -306,19 +310,45 @@ class StreamRedactor:
             return capped
         return capped + self._release(hold=0, final=True)
 
-    def preview(self) -> str:
-        """Return redacted text for guards, without raw held secrets or PII."""
+    def preview(self, *, complete: bool = False) -> str:
+        """Return redacted text for guards, without raw held secrets or PII.
+
+        Mid-stream previews omit the held tail. A completion preview redacts
+        that tail so the final check still sees the finished reply.
+        """
         if self.private_from is not None or self.private_swallow:
             return self.emitted
         if self.released >= self.length:
             return self.emitted
+        end = self.length
+        if not complete:
+            end = self._preview_safe_end()
+            if end <= self.released:
+                return self.emitted
         pending = self._redact_range(
             self.released,
-            self.length,
+            end,
             dict(self.secret_counts),
             dict(self.pii_counts),
         )
         return self.emitted + pending
+
+    def _preview_safe_end(self) -> int:
+        """Keep ordinary held words visible, and hide a trailing secret or PII prefix."""
+        window_start = max(0, self.released - _REDACT_LOOKBEHIND)
+        window = self._slice(window_start, self.length)
+        hold = len(window)
+        for pattern in _SECRET_OPEN_SUFFIXES:
+            match = pattern.search(window)
+            if match:
+                hold = min(hold, match.start())
+        for start, end, _label, _matched in scan_secrets(window):
+            if end >= len(window):
+                hold = min(hold, start)
+        for start, end, _label, _matched in _pii_spans(window, self.allow, self.deny, self.stage):
+            if end >= len(window):
+                hold = min(hold, start)
+        return window_start + hold
 
     def _release(self, *, hold: int, final: bool, chunk: str = "") -> str:
         cut = self.length if final else self._safe_cut(hold, chunk)
