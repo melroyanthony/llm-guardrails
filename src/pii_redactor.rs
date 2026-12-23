@@ -425,12 +425,143 @@ pub fn pii_redact_batch(
 }
 
 /// Restore original PII values from a mapping produced by `pii_redact`.
+///
+/// The scan is single-pass: a restored value is not scanned again, so a
+/// value that contains another placeholder token is left as written.
+/// Placeholders inside URLs, scheme-less links, Markdown links or images,
+/// and HTML attributes stay unrestored.
 pub fn pii_restore(text: &str, mapping: &HashMap<String, String>) -> String {
-    let mut result = text.to_string();
-    for (placeholder, original) in mapping {
-        result = result.replace(placeholder.as_str(), original.as_str());
+    let mut result = String::with_capacity(text.len());
+    let mut cursor = 0;
+    while let Some(relative) = text[cursor..].find("<<") {
+        let start = cursor + relative;
+        result.push_str(&text[cursor..start]);
+        let Some(close) = text[start + 2..].find(">>") else {
+            result.push_str(&text[start..]);
+            return result;
+        };
+        let end = start + 2 + close + 2;
+        let placeholder = &text[start..end];
+        match mapping.get(placeholder) {
+            Some(original) if !restore_blocked(text, start) => result.push_str(original),
+            _ => result.push_str(placeholder),
+        }
+        cursor = end;
     }
+    result.push_str(&text[cursor..]);
     result
+}
+
+fn restore_blocked(text: &str, start: usize) -> bool {
+    html_attribute_context(text, start)
+        || markdown_destination_context(text, start)
+        || url_context(text, start)
+}
+
+fn token_bounds(text: &str, start: usize) -> (usize, usize) {
+    let bytes = text.as_bytes();
+    let mut left = start;
+    while left > 0 && !is_token_break(bytes[left - 1]) {
+        left -= 1;
+    }
+    let mut right = start;
+    while right < bytes.len() && !is_token_break(bytes[right]) {
+        right += 1;
+    }
+    (left, right)
+}
+
+fn is_token_break(byte: u8) -> bool {
+    byte.is_ascii_whitespace() || matches!(byte, b'<' | b'>' | b'"' | b'\'' | b')' | b']')
+}
+
+fn url_context(text: &str, start: usize) -> bool {
+    let (left, right) = token_bounds(text, start);
+    let token = &text[left..right];
+    let lower = token.to_ascii_lowercase();
+    if lower.contains("://") || lower.contains("%3a%2f%2f") {
+        return true;
+    }
+    if lower.starts_with("mailto:")
+        || lower.starts_with("data:")
+        || lower.starts_with("ftp:")
+        || lower.contains("mailto:")
+    {
+        return true;
+    }
+    scheme_less_link(&lower)
+}
+
+fn scheme_less_link(token: &str) -> bool {
+    let host = token.split(['/', '?', '#']).next().unwrap_or(token);
+    let has_separator = token.contains('/') || token.contains('?') || token.contains('#');
+    if !has_separator {
+        return false;
+    }
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    host.contains('.')
+        && host
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == '-')
+}
+
+fn markdown_destination_context(text: &str, start: usize) -> bool {
+    let before = &text[..start];
+    if let Some(open) = before.rfind("](") {
+        let between = &before[open + 2..];
+        if !between.contains(')') {
+            return true;
+        }
+    }
+    let line_start = before.rfind('\n').map(|index| index + 1).unwrap_or(0);
+    let line = text[line_start..].split('\n').next().unwrap_or("");
+    let trimmed = line.trim_start();
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        if let Some(close) = rest.find("]:") {
+            let dest = rest[close + 2..].trim_start();
+            let dest_at = line.len() - dest.len();
+            if start >= line_start + dest_at {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn html_attribute_context(text: &str, start: usize) -> bool {
+    let before = &text[..start];
+    let bytes = before.as_bytes();
+    let mut index = bytes.len();
+    while index > 0 && bytes[index - 1].is_ascii_whitespace() {
+        index -= 1;
+    }
+    if index == 0 {
+        return false;
+    }
+    let quote = bytes[index - 1];
+    if quote == b'"' || quote == b'\'' {
+        return attribute_assignment(&before[..index - 1]);
+    }
+    attribute_assignment(before)
+}
+
+fn attribute_assignment(before: &str) -> bool {
+    let trimmed = before.trim_end();
+    let Some(eq) = trimmed.rfind('=') else {
+        return false;
+    };
+    if eq + 1 != trimmed.len() {
+        return false;
+    }
+    let name = trimmed[..eq].trim_end();
+    let name = name
+        .rsplit(|ch: char| ch.is_ascii_whitespace() || matches!(ch, '<' | '"' | '\''))
+        .next()
+        .unwrap_or("");
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':'))
 }
 
 pub fn redact_text_batch(
@@ -499,6 +630,76 @@ mod tests {
         let (redacted, mapping) = redact("SSN: 123-45-6789.");
         assert!(!redacted.contains("123-45-6789"));
         assert!(mapping.values().any(|v| v == "123-45-6789"));
+    }
+
+    fn sample_map() -> HashMap<String, String> {
+        HashMap::from([
+            ("<<EMAIL_1>>".to_string(), "alice@example.com".to_string()),
+            (
+                "<<EMAIL_2>>".to_string(),
+                "see <<EMAIL_1>> later".to_string(),
+            ),
+        ])
+    }
+
+    #[test]
+    fn restore_does_not_chain_a_placeholder_inside_a_value() {
+        let mapping = sample_map();
+        assert_eq!(
+            pii_restore("note <<EMAIL_2>>", &mapping),
+            "note see <<EMAIL_1>> later"
+        );
+    }
+
+    #[test]
+    fn restore_leaves_placeholders_in_urls_and_markup() {
+        let mapping = sample_map();
+        let blocked = [
+            "https://example.com/u/<<EMAIL_1>>",
+            "mailto:<<EMAIL_1>>",
+            "https%3A%2F%2Fexample.com%2F<<EMAIL_1>>",
+            "example.com/path?x=<<EMAIL_1>>",
+            "www.example.com/<<EMAIL_1>>",
+            "[mail](<<EMAIL_1>>)",
+            "![alt](https://cdn.example/<<EMAIL_1>>)",
+            "[ref]: https://example.com/<<EMAIL_1>>",
+            "<a href=\"<<EMAIL_1>>\">",
+            "<img src='<<EMAIL_1>>'>",
+            "<a href=<<EMAIL_1>>>",
+            "<img onerror=<<EMAIL_1>>>",
+        ];
+        for text in blocked {
+            assert_eq!(pii_restore(text, &mapping), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn restore_still_fills_plain_prose_placeholders() {
+        let mapping = sample_map();
+        assert_eq!(
+            pii_restore("Mail <<EMAIL_1>>, please (<<EMAIL_1>>).", &mapping),
+            "Mail alice@example.com, please (alice@example.com)."
+        );
+        assert_eq!(
+            pii_restore("She said \"<<EMAIL_1>>\".", &mapping),
+            "She said \"alice@example.com\"."
+        );
+    }
+
+    #[test]
+    fn restore_many_placeholders_in_one_pass() {
+        let mut mapping = HashMap::new();
+        let mut text = String::new();
+        for index in 1..=200 {
+            let placeholder = format!("<<EMAIL_{index}>>");
+            mapping.insert(placeholder.clone(), format!("user{index}@example.com"));
+            text.push_str(&placeholder);
+            text.push(' ');
+        }
+        let restored = pii_restore(&text, &mapping);
+        assert!(restored.contains("user1@example.com"));
+        assert!(restored.contains("user200@example.com"));
+        assert!(!restored.contains("<<EMAIL_"));
     }
 
     #[test]
@@ -748,7 +949,14 @@ mod properties {
                 prop_assert!(text.contains(original.as_str()));
                 prop_assert!(redacted.contains(placeholder.as_str()));
             }
-            prop_assert_eq!(pii_restore(&redacted, &mapping), text);
+            let restored = pii_restore(&redacted, &mapping);
+            if restored != text {
+                for placeholder in mapping.keys() {
+                    prop_assert!(restored.contains(placeholder.as_str()));
+                }
+            } else {
+                prop_assert_eq!(restored, text);
+            }
         }
     }
 }
