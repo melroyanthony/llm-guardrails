@@ -106,11 +106,51 @@ def test_irish_iban_requires_mod97() -> None:
     assert mapping["<<IBAN_1>>"] == valid
 
 
+def _spaced_iban(compact: str) -> str:
+    return " ".join(compact[index : index + 4] for index in range(0, len(compact), 4))
+
+
+def test_spaced_irish_iban_requires_mod97() -> None:
+    valid = _spaced_iban(_irish_iban())
+    compact_invalid = _irish_iban()
+    compact_invalid = f"{compact_invalid[:2]}00{compact_invalid[4:]}"
+    if compact_invalid == _irish_iban():
+        compact_invalid = f"{compact_invalid[:2]}01{compact_invalid[4:]}"
+    invalid = _spaced_iban(compact_invalid)
+    redactor = PIIRedactor()
+    kept, kept_map = redactor.redact(f"Account {invalid}.")
+    redacted, mapping = redactor.redact(f"Account {valid}.")
+    assert kept == f"Account {invalid}."
+    assert kept_map == {}
+    assert valid not in redacted
+    assert mapping["<<IBAN_1>>"] == valid
+
+
 def test_ipv6_is_redacted() -> None:
     address = "2001:db8::" + hex(1)[2:]
     redacted, mapping = PIIRedactor().redact(f"Host {address} is up.")
     assert address not in redacted
     assert mapping["<<IP_ADDRESS_1>>"] == address
+
+
+def test_compressed_ipv6_loopback_and_link_local_are_redacted() -> None:
+    redactor = PIIRedactor()
+    loopback, loopback_map = redactor.redact("Host ::1 is up.")
+    link, link_map = redactor.redact("Link fe80:: ready.")
+    assert loopback == "Host <<IP_ADDRESS_1>> is up."
+    assert loopback_map["<<IP_ADDRESS_1>>"] == "::1"
+    assert link == "Link <<IP_ADDRESS_1>> ready."
+    assert link_map["<<IP_ADDRESS_1>>"] == "fe80::"
+
+
+def test_ipv6_rejects_clock_times_and_embedded_tokens() -> None:
+    redactor = PIIRedactor()
+    clock, clock_map = redactor.redact("Meet at 12:34:56.")
+    embedded, embedded_map = redactor.redact("Token foo::1bar stays.")
+    assert clock == "Meet at 12:34:56."
+    assert clock_map == {}
+    assert embedded == "Token foo::1bar stays."
+    assert embedded_map == {}
 
 
 def test_dashless_ssn_needs_context() -> None:
@@ -133,6 +173,13 @@ def test_unicode_name_needs_context() -> None:
     assert bare_map == {}
     assert name not in named
     assert named_map["<<NAME_1>>"] == name
+
+
+def test_unicode_honorific_without_period_is_name_context() -> None:
+    name = "Dr Álvarez"
+    redacted, mapping = PIIRedactor().redact(f"{name} called.")
+    assert name not in redacted
+    assert mapping["<<NAME_1>>"] == name
 
 
 def test_unix_timestamp_is_not_a_phone() -> None:

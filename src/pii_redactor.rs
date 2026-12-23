@@ -46,7 +46,7 @@ static PII_PATTERNS: Lazy<Vec<PiiPattern>> = Lazy::new(|| {
         },
         PiiPattern {
             label: "IP_ADDRESS",
-            regex: Regex::new(r"(?i)\b(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}\b").unwrap(),
+            regex: Regex::new(r"(?i)(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}").unwrap(),
         },
         PiiPattern {
             label: "DATE_OF_BIRTH",
@@ -60,7 +60,7 @@ static PII_PATTERNS: Lazy<Vec<PiiPattern>> = Lazy::new(|| {
         },
         PiiPattern {
             label: "IBAN",
-            regex: Regex::new(r"\bIE\d{2}[A-Z]{4}\d{14}\b").unwrap(),
+            regex: Regex::new(r"\bIE\d{2} ?[A-Z]{4}(?: ?\d{4}){3} ?\d{2}\b").unwrap(),
         },
     ]
 });
@@ -69,7 +69,7 @@ static NAME_CONTEXT: Lazy<Regex> = Lazy::new(|| {
     // `ms` and `dr` are units as well as honorifics. They count only as
     // `Ms.`/`Dr.` or when the next word is capitalised (`Dr Smith`).
     Regex::new(
-        r"(?i:\b(?:name|named|patient|mr|mrs|miss)\b)|(?i:\b(?:ms|dr))\.(?:\s|$)|(?i:\b(?:ms|dr))\s+[A-Z]",
+        r"(?i:\b(?:name|named|patient|mr|mrs|miss)\b)|(?i:\b(?:ms|dr))\.(?:\s|$)|(?i:\b(?:ms|dr))\s+\p{Lu}",
     )
     .unwrap()
 });
@@ -173,6 +173,10 @@ fn has_context(text: &str, start: usize, end: usize, pattern: &Regex) -> bool {
     pattern.is_match(before) || pattern.is_match(after)
 }
 
+fn has_name_context(text: &str, start: usize, end: usize) -> bool {
+    has_context(text, start, end, &NAME_CONTEXT) || NAME_CONTEXT.is_match(&text[start..end])
+}
+
 fn touches_ascii_digit(text: &str, start: usize, end: usize) -> bool {
     let bytes = text.as_bytes();
     let before = start > 0 && bytes[start - 1].is_ascii_digit();
@@ -185,9 +189,9 @@ fn match_accepted(label: &str, matched: &str, text: &str, start: usize, end: usi
         "CREDIT_CARD" => luhn_valid(matched),
         "SSN" => ssn_accepted(matched, text, start, end),
         "PHONE" => phone_accepted(matched, text, start, end),
-        "NAME" => has_context(text, start, end, &NAME_CONTEXT),
+        "NAME" => has_name_context(text, start, end),
         "DATE_OF_BIRTH" => has_context(text, start, end, &DOB_CONTEXT),
-        "IP_ADDRESS" => ip_accepted(matched),
+        "IP_ADDRESS" => ip_accepted(matched, text, start, end),
         "IBAN" => iban_mod97_valid(matched),
         _ => true,
     }
@@ -211,11 +215,19 @@ fn phone_accepted(matched: &str, text: &str, start: usize, end: usize) -> bool {
     !(digits.len() == 10 && (digits.starts_with('0') || digits.starts_with('1')))
 }
 
-fn ip_accepted(matched: &str) -> bool {
+fn ip_accepted(matched: &str, text: &str, start: usize, end: usize) -> bool {
     if matched.contains(':') {
-        return Ipv6Addr::from_str(matched).is_ok();
+        return ipv6_bounded(text, start, end) && Ipv6Addr::from_str(matched).is_ok();
     }
     true
+}
+
+fn ipv6_bounded(text: &str, start: usize, end: usize) -> bool {
+    let bytes = text.as_bytes();
+    let blocked = |byte: u8| byte.is_ascii_alphanumeric() || byte == b':';
+    let before = start > 0 && blocked(bytes[start - 1]);
+    let after = end < bytes.len() && blocked(bytes[end]);
+    !(before || after)
 }
 
 fn iban_mod97_valid(matched: &str) -> bool {
