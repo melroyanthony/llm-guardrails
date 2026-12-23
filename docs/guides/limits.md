@@ -11,7 +11,7 @@ Ferroguard is a library of heuristics. Use it as one check in your own system.
 
 ## HTTP demo
 
-`api/` is a FastAPI app that calls `GuardrailsPipeline`. It is not a hosted service.
+`api/` is a FastAPI app that calls `GuardrailsPipeline`. It is not a hosted service. The demo has no authentication. Do not expose it as a public service.
 
 | Method | Path | Behaviour |
 | --- | --- | --- |
@@ -21,7 +21,7 @@ Ferroguard is a library of heuristics. Use it as one check in your own system.
 | `POST` | `/guard/full` | Input guards, then a stub or a caller-supplied response, then output guards |
 | `POST` | `/guard/context` | Scan up to 64 documents, tool results, or MCP payloads. Each `text` is at most 8000 characters. |
 
-`text` is limited to 8000 characters (`422` above that). A body over 32768 bytes is `413`, and the message names that limit. An unknown field is `422`. `/guard/input` does not return the placeholder map. A non-empty map that fits stays in that process for 15 minutes, under `pii_mapping_id`. The store holds at most 1024 maps, 262144 UTF-8 bytes in total, and 65536 bytes for one map. A map that does not fit is `503`, and that call stores nothing. An empty map is not stored, and `pii_mapping_id` is null. The id is single-use: a second `/guard/output` is `404`, the same as an unknown or expired id. `/guard/output` rejects a client-supplied `pii_mapping`. Raw PII is not in the input response. The store is not shared across workers and it is lost on restart. `/guard/full` does not store a map: restore happens inside that request, and its `pii_mapping_id` is null. A blocked prompt comes back with `"blocked": true`. `/guard/full` then has no output section.
+`text` is limited to 8000 characters (`422` above that). A body over 32768 bytes is `413`, and the message names that limit. An unknown field is `422`. `/guard/input` does not return the placeholder map. A non-empty map that fits stays in that process for 15 minutes, under `pii_mapping_id`. The store holds at most 1024 maps, 262144 UTF-8 bytes in total, 65536 bytes for one map, and 64 maps for one caller. Expired maps are dropped first. A caller over that per-caller cap loses that caller's oldest map. Other callers stay put. A map that still does not fit is `503`, and that call stores nothing. An empty map is not stored, and `pii_mapping_id` is null. The id is single-use: a second `/guard/output` is `404`, the same as an unknown, expired, or evicted id. Per-caller limits use the direct socket client IP. `X-Forwarded-For` is ignored unless the socket peer is an explicitly configured trusted proxy. `/guard/output` rejects a client-supplied `pii_mapping`. Raw PII is not in the input response. The store is not shared across workers and it is lost on restart. `/guard/full` does not store a map: restore happens inside that request, and its `pii_mapping_id` is null. A blocked prompt comes back with `"blocked": true`. `/guard/full` then has no output section.
 
 `GuardrailsPipeline` in Python still returns `pii_mapping` to the caller. Only the HTTP demo hides it.
 

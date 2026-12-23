@@ -13,10 +13,17 @@ POST /guard/full    -- Full pipeline: input guards -> simulated LLM -> output gu
 GET  /health        -- Health check
 
 ``/guard/input`` returns an opaque ``pii_mapping_id`` when the map fits:
-at most 1024 maps, 262144 UTF-8 bytes in total, and 65536 bytes for one
-map. Otherwise the response is HTTP 503 and this call stores nothing.
-A stored id stays in this process for ``MAPPING_TTL_SECONDS`` and is
-popped on the first ``/guard/output`` call. It is not shared across workers.
+at most 1024 maps, 262144 UTF-8 bytes in total, 65536 bytes for one map,
+and 64 maps for one caller. Expired maps are dropped first. A caller over
+the per-caller cap loses that caller's oldest map. Other callers stay put.
+If the map still does not fit, the response is HTTP 503 and this call
+stores nothing. A stored id stays in this process for
+``MAPPING_TTL_SECONDS`` and is popped on the first ``/guard/output`` call.
+A missing or evicted id is HTTP 404. It is not shared across workers.
+
+This demo has no authentication. Do not expose it as a public service.
+Per-caller limits use the direct socket client IP. ``X-Forwarded-For`` is
+ignored unless the socket peer is in ``TRUSTED_PROXY_HOSTS``.
 """
 
 from __future__ import annotations
@@ -24,7 +31,7 @@ from __future__ import annotations
 import math
 from importlib.metadata import PackageNotFoundError, version
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -35,6 +42,7 @@ from api.pii_store import (
     DEFAULT_MAX_BYTES,
     DEFAULT_MAX_ENTRIES,
     DEFAULT_MAX_ENTRY_BYTES,
+    DEFAULT_MAX_PER_KEY,
     MappingStore,
     mapping_nbytes,
 )
@@ -51,12 +59,16 @@ MAPPING_TTL_SECONDS = 15 * 60
 MAX_MAPPING_ENTRIES = DEFAULT_MAX_ENTRIES
 MAX_MAPPING_BYTES = DEFAULT_MAX_BYTES
 MAX_MAPPING_ENTRY_BYTES = DEFAULT_MAX_ENTRY_BYTES
+MAX_MAPPING_PER_KEY = DEFAULT_MAX_PER_KEY
+# Empty by default. A peer in this set may supply X-Forwarded-For.
+TRUSTED_PROXY_HOSTS: frozenset[str] = frozenset()
 
 _pipeline: GuardrailsPipeline | None = None
 _store = MappingStore(
     max_entries=MAX_MAPPING_ENTRIES,
     max_bytes=MAX_MAPPING_BYTES,
     max_entry_bytes=MAX_MAPPING_ENTRY_BYTES,
+    max_per_key=MAX_MAPPING_PER_KEY,
 )
 
 
@@ -78,16 +90,18 @@ def get_pipeline() -> GuardrailsPipeline:
 
 def reset_for_tests() -> None:
     """Drop the cached pipeline and any stored mappings."""
-    global _pipeline
+    global _pipeline, TRUSTED_PROXY_HOSTS
     _pipeline = None
+    TRUSTED_PROXY_HOSTS = frozenset()
     _store.clear()
 
 
 app = FastAPI(
     title="LLM Guardrails API",
     description=(
-        "Responsible AI toolkit -- PII redaction, injection detection, "
-        "bias scoring, output validation. PII mappings stay on the server."
+        "Demo API with no authentication. Do not expose it as a public service. "
+        "PII redaction, injection detection, bias scoring, output validation. "
+        "PII mappings stay on the server."
     ),
     version=package_version(),
 )
@@ -217,28 +231,43 @@ def _capacity_detail() -> str:
     return (
         "PII mapping store cannot keep this map "
         f"({_store.max_entries} maps, {_store.max_bytes} bytes total, "
-        f"{_store.max_entry_bytes} bytes for one map)."
+        f"{_store.max_entry_bytes} bytes for one map, "
+        f"{_store.max_per_key} maps for one caller)."
     )
 
 
-def _remember_mapping(mapping: dict[str, str]) -> str | None:
+def caller_key(request: Request) -> str:
+    """Return the per-caller store key.
+
+    The direct socket client IP is the key. ``X-Forwarded-For`` is used only
+    when that socket peer is in ``TRUSTED_PROXY_HOSTS``.
+    """
+    peer = request.client.host if request.client is not None else "unknown"
+    if peer not in TRUSTED_PROXY_HOSTS:
+        return peer
+    forwarded = request.headers.get("x-forwarded-for", "")
+    first = forwarded.split(",", 1)[0].strip()
+    return first or peer
+
+
+def _remember_mapping(mapping: dict[str, str], caller: str) -> str | None:
     """Store a map. An empty map returns None. A map that does not fit is 503."""
     if not mapping:
         return None
     size = mapping_nbytes(mapping)
     if size > _store.max_entry_bytes or size > _store.max_bytes:
         raise HTTPException(status_code=503, detail=_capacity_detail())
-    stored = _store.put(mapping, MAPPING_TTL_SECONDS)
+    stored = _store.put(mapping, MAPPING_TTL_SECONDS, caller)
     if stored is None:
         raise HTTPException(status_code=503, detail=_capacity_detail())
     return stored
 
 
 async def _input_response(
-    text: str, *, remember: bool
+    text: str, *, remember: bool, caller: str = "local"
 ) -> tuple[InputResponse, dict[str, str], bool]:
     pre = await get_pipeline().pre_process_async(text)
-    mapping_id = _remember_mapping(pre.pii_mapping) if remember else None
+    mapping_id = _remember_mapping(pre.pii_mapping, caller) if remember else None
     response = InputResponse(
         sanitised_text=pre.sanitised_text,
         pii_mapping_id=mapping_id,
@@ -291,13 +320,18 @@ async def health():
     description=(
         "Run input-side guardrails. A non-empty placeholder map is stored only "
         f"when it fits: {MAX_MAPPING_ENTRIES} maps, {MAX_MAPPING_BYTES} UTF-8 bytes "
-        f"in total, and {MAX_MAPPING_ENTRY_BYTES} bytes for one map. "
-        "If it does not fit, the response is 503 and this call stores nothing."
+        f"in total, {MAX_MAPPING_ENTRY_BYTES} bytes for one map, and "
+        f"{MAX_MAPPING_PER_KEY} maps for one caller. Expired maps are dropped first. "
+        "A caller over that per-caller cap loses that caller's oldest map. "
+        "If it still does not fit, the response is 503 and this call stores nothing. "
+        "This demo has no authentication."
     ),
 )
-async def guard_input(req: InputRequest):
+async def guard_input(req: InputRequest, request: Request):
     """Run input-side guardrails on user text."""
-    response, _mapping, _blocked = await _input_response(req.text, remember=True)
+    response, _mapping, _blocked = await _input_response(
+        req.text, remember=True, caller=caller_key(request)
+    )
     return response
 
 

@@ -6,13 +6,13 @@ import secrets
 import threading
 import time
 
-# Live ids are not deleted to make room for a new one. Expired ids are
-# dropped first. A map that does not fit is refused, so one PII-heavy
-# text cannot fill the store and a flood of /guard/input cannot evict
-# another caller's id.
+# Expired ids are dropped first. A caller over the per-key cap loses that
+# caller's oldest live map. Other callers stay put. A map that still does
+# not fit is refused, so one flood cannot take another caller's id.
 DEFAULT_MAX_ENTRIES = 1_024
 DEFAULT_MAX_BYTES = 256 * 1024
 DEFAULT_MAX_ENTRY_BYTES = 64 * 1024
+DEFAULT_MAX_PER_KEY = 64
 
 
 def mapping_nbytes(mapping: dict[str, str]) -> int:
@@ -29,8 +29,9 @@ class MappingStore:
     and they disappear when the process restarts.
 
     Defaults are ``1024`` maps (``DEFAULT_MAX_ENTRIES``), ``262144`` UTF-8
-    bytes in total (``DEFAULT_MAX_BYTES``), and ``65536`` bytes for one map
-    (``DEFAULT_MAX_ENTRY_BYTES``). A map that does not fit is not stored.
+    bytes in total (``DEFAULT_MAX_BYTES``), ``65536`` bytes for one map
+    (``DEFAULT_MAX_ENTRY_BYTES``), and ``64`` maps for one caller
+    (``DEFAULT_MAX_PER_KEY``).
     """
 
     def __init__(
@@ -38,16 +39,18 @@ class MappingStore:
         max_entries: int = DEFAULT_MAX_ENTRIES,
         max_bytes: int = DEFAULT_MAX_BYTES,
         max_entry_bytes: int = DEFAULT_MAX_ENTRY_BYTES,
+        max_per_key: int = DEFAULT_MAX_PER_KEY,
     ) -> None:
-        """Set the entry-count and byte caps."""
+        """Set the entry-count, byte, and per-caller caps."""
         self.max_entries = max_entries
         self.max_bytes = max_bytes
         self.max_entry_bytes = max_entry_bytes
-        self._items: dict[str, tuple[float, dict[str, str], int]] = {}
+        self.max_per_key = max_per_key
+        self._items: dict[str, tuple[float, dict[str, str], int, str]] = {}
         self._bytes = 0
         self._lock = threading.Lock()
 
-    def put(self, mapping: dict[str, str], ttl_seconds: float) -> str | None:
+    def put(self, mapping: dict[str, str], ttl_seconds: float, caller: str = "local") -> str | None:
         """Store a non-empty map that fits. Otherwise return None."""
         if not mapping:
             return None
@@ -59,9 +62,10 @@ class MappingStore:
         now = time.monotonic()
         with self._lock:
             self._drop_expired(now, ttl_seconds)
-            if len(self._items) >= self.max_entries or self._bytes + size > self.max_bytes:
+            self._evict_caller_to_fit(caller, size)
+            if not self._fits(caller, size):
                 return None
-            self._items[token] = (now, stored, size)
+            self._items[token] = (now, stored, size, caller)
             self._bytes += size
         return token
 
@@ -95,8 +99,38 @@ class MappingStore:
 
     def _drop_expired(self, now: float, ttl_seconds: float) -> None:
         expired = [
-            key for key, (created, _, _) in self._items.items() if now - created > ttl_seconds
+            key for key, (created, _, _, _) in self._items.items() if now - created > ttl_seconds
         ]
         for key in expired:
-            _, _, size = self._items.pop(key)
-            self._bytes -= size
+            self._drop(key)
+
+    def _caller_count(self, caller: str) -> int:
+        return sum(1 for item in self._items.values() if item[3] == caller)
+
+    def _fits(self, caller: str, size: int) -> bool:
+        return (
+            self._caller_count(caller) < self.max_per_key
+            and len(self._items) < self.max_entries
+            and self._bytes + size <= self.max_bytes
+        )
+
+    def _evict_caller_to_fit(self, caller: str, size: int) -> None:
+        while not self._fits(caller, size):
+            if not self._evict_oldest_caller(caller):
+                return
+
+    def _evict_oldest_caller(self, caller: str) -> bool:
+        oldest: tuple[float, str] | None = None
+        for key, (created, _, _, owner) in self._items.items():
+            if owner != caller:
+                continue
+            if oldest is None or created < oldest[0]:
+                oldest = (created, key)
+        if oldest is None:
+            return False
+        self._drop(oldest[1])
+        return True
+
+    def _drop(self, key: str) -> None:
+        _, _, size, _ = self._items.pop(key)
+        self._bytes -= size

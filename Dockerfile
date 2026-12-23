@@ -59,6 +59,10 @@ RUN uv pip install --system --no-cache /tmp/*.whl && \
 
 COPY api/ api/
 
+RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin appuser \
+    && chown -R appuser:appuser /app
+USER appuser
+
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \

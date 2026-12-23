@@ -23,6 +23,13 @@ ACKNOWLEDGEMENT = (
 )
 
 
+def test_runtime_stage_runs_as_a_non_root_user():
+    runtime = DOCKERFILE.split("Runtime stage", 1)[1]
+    assert "USER appuser" in runtime
+    assert "useradd --create-home --uid 10001" in runtime
+    assert runtime.index("USER appuser") < runtime.index("CMD ")
+
+
 def test_base_images_and_uv_are_digest_pinned():
     python_pins = PYTHON_PIN.findall(DOCKERFILE)
     assert len(python_pins) == 2
