@@ -1,13 +1,26 @@
 //! Deterministic tool-call and MCP policy checks.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::path::{Component, Path, PathBuf};
 
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde_json::Value;
+use unicode_normalization::UnicodeNormalization;
 
 static DESTRUCTIVE_SQL: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)\b(?:drop|truncate|alter|grant|revoke|delete)\b").unwrap());
+
+const POLICY_KEYS: &[&str] = &[
+    "allow_tools",
+    "deny_tools",
+    "allow_hosts",
+    "deny_hosts",
+    "mcp_tools",
+    "schemas",
+    "workspace_root",
+    "arg_types",
+];
 
 /// Evaluate one tool call against a policy. Both inputs are JSON objects.
 ///
@@ -41,7 +54,7 @@ pub fn evaluate_action(call_json: &str, policy_json: &str) -> (bool, Vec<String>
     };
 
     let mut reasons = Vec::new();
-    check_tool_lists(tool, &policy, &mut reasons);
+    check_tool_lists(tool, call.get("server"), &policy, &mut reasons);
     check_mcp(tool, call.get("server"), &policy, &mut reasons);
     check_schema(tool, &arguments, &policy, &mut reasons);
     inspect_value(&arguments, None, tool, &policy, &mut reasons);
@@ -56,6 +69,11 @@ fn validate_policy(policy: &Value) -> Result<(), String> {
     let Some(object) = policy.as_object() else {
         return Err("policy must be an object".to_string());
     };
+    for key in object.keys() {
+        if !POLICY_KEYS.contains(&key.as_str()) {
+            return Err(format!("unknown policy field '{key}'"));
+        }
+    }
     for key in ["allow_tools", "deny_tools", "allow_hosts", "deny_hosts"] {
         if let Some(value) = object.get(key) {
             if !value.is_null() && string_list(value).is_none() {
@@ -85,6 +103,31 @@ fn validate_policy(policy: &Value) -> Result<(), String> {
             return Err("workspace_root must be a string".to_string());
         }
     }
+    if let Some(value) = object.get("arg_types") {
+        if !value.is_null() {
+            let Some(tools) = value.as_object() else {
+                return Err("arg_types must be an object".to_string());
+            };
+            for (tool, args) in tools {
+                if tool.trim().is_empty() {
+                    return Err("arg_types tool names must be strings".to_string());
+                }
+                let Some(fields) = args.as_object() else {
+                    return Err("arg_types entries must be objects".to_string());
+                };
+                for kind in fields.values() {
+                    let Some(name) = kind.as_str() else {
+                        return Err("arg_types values must be strings".to_string());
+                    };
+                    if !matches!(name, "url" | "path" | "command" | "sql" | "text") {
+                        return Err(
+                            "arg_types values must be url, path, command, sql, or text".to_string()
+                        );
+                    }
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -101,36 +144,70 @@ fn list_field(policy: &Value, key: &str) -> Option<Vec<String>> {
     policy.get(key).and_then(string_list)
 }
 
-fn check_tool_lists(tool: &str, policy: &Value, reasons: &mut Vec<String>) {
+fn names_equal(left: &str, right: &str) -> bool {
+    left.eq_ignore_ascii_case(right)
+}
+
+fn list_contains(names: &[String], value: &str) -> bool {
+    names.iter().any(|name| names_equal(name, value))
+}
+
+fn check_tool_lists(tool: &str, server: Option<&Value>, policy: &Value, reasons: &mut Vec<String>) {
     if list_field(policy, "deny_tools")
         .unwrap_or_default()
         .iter()
-        .any(|name| name == tool)
+        .any(|name| names_equal(name, tool))
     {
         reasons.push(format!("tool '{tool}' is denied"));
         return;
     }
     if let Some(allowed) = list_field(policy, "allow_tools") {
-        if !allowed.iter().any(|name| name == tool) {
+        if !list_contains(&allowed, tool) {
             reasons.push(format!("tool '{tool}' is not allowed"));
         }
+        return;
     }
+    if mcp_call_allowed(tool, server, policy) {
+        return;
+    }
+    reasons.push(format!("tool '{tool}' is not allowed"));
+}
+
+fn mcp_servers(policy: &Value) -> Option<&serde_json::Map<String, Value>> {
+    policy.get("mcp_tools").and_then(Value::as_object)
+}
+
+fn mcp_call_allowed(tool: &str, server: Option<&Value>, policy: &Value) -> bool {
+    let Some(servers) = mcp_servers(policy) else {
+        return false;
+    };
+    let Some(server) = server.and_then(Value::as_str) else {
+        return false;
+    };
+    servers.iter().any(|(name, tools)| {
+        names_equal(name, server)
+            && string_list(tools).is_some_and(|allowed| list_contains(&allowed, tool))
+    })
 }
 
 fn check_mcp(tool: &str, server: Option<&Value>, policy: &Value, reasons: &mut Vec<String>) {
+    let Some(servers) = mcp_servers(policy) else {
+        if server.is_some() {
+            reasons.push("MCP server is not in the policy".to_string());
+        }
+        return;
+    };
     let Some(server) = server else {
+        reasons.push("MCP server is required".to_string());
         return;
     };
     let Some(server) = server.as_str() else {
         reasons.push("MCP server must be a string".to_string());
         return;
     };
-    let Some(servers) = policy.get("mcp_tools").and_then(Value::as_object) else {
-        reasons.push("MCP server is not in the policy".to_string());
-        return;
-    };
-    match servers.get(server).and_then(string_list) {
-        Some(tools) if tools.iter().any(|name| name == tool) => {}
+    let matched = servers.iter().find(|(name, _)| names_equal(name, server));
+    match matched.and_then(|(_, tools)| string_list(tools)) {
+        Some(tools) if list_contains(&tools, tool) => {}
         Some(_) => reasons.push(format!(
             "tool '{tool}' is not allowed on MCP server '{server}'"
         )),
@@ -138,12 +215,20 @@ fn check_mcp(tool: &str, server: Option<&Value>, policy: &Value, reasons: &mut V
     }
 }
 
-fn check_schema(tool: &str, arguments: &Value, policy: &Value, reasons: &mut Vec<String>) {
-    let Some(schema) = policy
+fn schema_for_tool<'a>(tool: &str, policy: &'a Value) -> Option<&'a Value> {
+    policy
         .get("schemas")
         .and_then(Value::as_object)
-        .and_then(|schemas| schemas.get(tool))
-    else {
+        .and_then(|schemas| {
+            schemas
+                .iter()
+                .find(|(name, _)| names_equal(name, tool))
+                .map(|(_, schema)| schema)
+        })
+}
+
+fn check_schema(tool: &str, arguments: &Value, policy: &Value, reasons: &mut Vec<String>) {
+    let Some(schema) = schema_for_tool(tool, policy) else {
         return;
     };
     let Some(object) = arguments.as_object() else {
@@ -218,6 +303,20 @@ fn inspect_value(
     }
 }
 
+fn declared_kind<'a>(tool: &str, key: Option<&str>, policy: &'a Value) -> Option<&'a str> {
+    let key = key?;
+    let tools = policy.get("arg_types")?.as_object()?;
+    let fields = tools
+        .iter()
+        .find(|(name, _)| names_equal(name, tool))?
+        .1
+        .as_object()?;
+    fields
+        .iter()
+        .find(|(name, _)| names_equal(name, key))
+        .and_then(|(_, kind)| kind.as_str())
+}
+
 fn inspect_string(
     text: &str,
     key: Option<&str>,
@@ -231,67 +330,132 @@ fn inspect_string(
     if !crate::secrets::scan_secrets(text).is_empty() {
         reasons.push("argument contains a secret".to_string());
     }
-    if looks_like_path(text, key) {
-        check_path(text, policy, reasons);
+    match declared_kind(tool, key, policy) {
+        Some("path") => check_path(text, policy, reasons),
+        Some("url") => check_url(text, policy, reasons),
+        Some("command") => check_command(text, reasons),
+        Some("sql") => check_sql(text, reasons),
+        _ => {}
     }
-    if looks_like_url(text, key) {
-        check_url(text, policy, reasons);
-    }
-    if is_command_context(tool, key) {
-        check_command(text, reasons);
-    }
-    if is_sql_context(tool, key) {
-        check_sql(text, reasons);
-    }
-}
-
-fn looks_like_path(text: &str, key: Option<&str>) -> bool {
-    let named = matches!(
-        key,
-        Some("path" | "file" | "filename" | "dir" | "directory" | "target")
-    );
-    named || text.contains('/') || text.contains('\\') || text.contains("..")
-}
-
-fn looks_like_url(text: &str, key: Option<&str>) -> bool {
-    let named = matches!(key, Some("url" | "uri" | "endpoint" | "host" | "href"));
-    named || text.contains("://")
-}
-
-fn is_command_context(tool: &str, key: Option<&str>) -> bool {
-    let tool = tool.to_ascii_lowercase();
-    let named = matches!(key, Some("command" | "cmd" | "shell" | "script"));
-    named
-        || tool.contains("shell")
-        || tool.contains("exec")
-        || tool.contains("bash")
-        || tool.contains("command")
-}
-
-fn is_sql_context(tool: &str, key: Option<&str>) -> bool {
-    let tool = tool.to_ascii_lowercase();
-    matches!(key, Some("query" | "sql")) || tool.contains("sql")
 }
 
 fn check_path(text: &str, policy: &Value, reasons: &mut Vec<String>) {
     let decoded = percent_decode(text);
-    if decoded.contains('\0') || has_dot_dot(&decoded) {
+    if decoded.contains('\0') {
         reasons.push("path traversal is not allowed".to_string());
         return;
     }
-    let absolute = decoded.starts_with('/') || decoded.starts_with('\\') || has_drive(&decoded);
+    let expanded = expand_path(&decoded);
+    if has_dot_dot(&expanded) {
+        reasons.push("path traversal is not allowed".to_string());
+        return;
+    }
     let root = policy.get("workspace_root").and_then(Value::as_str);
+    let absolute = is_absolute_path(&expanded);
     match root {
-        Some(root) if absolute && !under_root(&decoded, root) => {
-            reasons.push("path is outside the workspace".to_string());
+        Some(root) => {
+            let candidate = if absolute {
+                PathBuf::from(&expanded)
+            } else {
+                Path::new(root).join(&expanded)
+            };
+            if !under_root(&candidate, Path::new(root)) {
+                reasons.push("path is outside the workspace".to_string());
+            }
         }
         None if absolute => reasons.push("absolute path is not allowed".to_string()),
         _ => {}
     }
 }
 
+fn expand_path(text: &str) -> String {
+    let mut expanded = text.to_string();
+    if expanded == "~" || expanded.starts_with("~/") || expanded.starts_with("~\\") {
+        if let Ok(home) = std::env::var("HOME") {
+            expanded = format!("{home}{}", &expanded[1..]);
+        }
+    }
+    expanded = expand_dollar_vars(&expanded);
+    expand_percent_vars(&expanded)
+}
+
+fn expand_dollar_vars(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '$' {
+            out.push(ch);
+            continue;
+        }
+        if chars.peek() == Some(&'{') {
+            chars.next();
+            let mut name = String::new();
+            let mut closed = false;
+            for next in chars.by_ref() {
+                if next == '}' {
+                    closed = true;
+                    break;
+                }
+                name.push(next);
+            }
+            if closed {
+                out.push_str(&std::env::var(&name).unwrap_or_default());
+            } else {
+                out.push('$');
+                out.push('{');
+                out.push_str(&name);
+            }
+            continue;
+        }
+        let mut name = String::new();
+        while let Some(next) = chars.peek() {
+            if next.is_ascii_alphanumeric() || *next == '_' {
+                name.push(*next);
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        if name.is_empty() {
+            out.push('$');
+        } else {
+            out.push_str(&std::env::var(&name).unwrap_or_default());
+        }
+    }
+    out
+}
+
+fn expand_percent_vars(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        if let Some(end) = after.find('%') {
+            let name = &after[..end];
+            if !name.is_empty()
+                && name
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            {
+                out.push_str(&std::env::var(name).unwrap_or_default());
+                rest = &after[end + 1..];
+                continue;
+            }
+        }
+        out.push('%');
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
 fn has_dot_dot(path: &str) -> bool {
     path.split(['/', '\\']).any(|part| part == "..")
+}
+
+fn is_absolute_path(path: &str) -> bool {
+    path.starts_with('/') || path.starts_with('\\') || has_drive(path)
 }
 
 fn has_drive(path: &str) -> bool {
@@ -299,10 +463,45 @@ fn has_drive(path: &str) -> bool {
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
-fn under_root(path: &str, root: &str) -> bool {
-    let path = path.replace('\\', "/");
-    let root = root.replace('\\', "/");
-    path == root || path.starts_with(&(root.trim_end_matches('/').to_string() + "/"))
+fn lexical_normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn resolve_existing_prefix(path: &Path) -> PathBuf {
+    let normalized = lexical_normalize(path);
+    let mut existing = normalized.clone();
+    let mut missing = Vec::new();
+    while !existing.as_os_str().is_empty() && !existing.exists() {
+        if let Some(name) = existing.file_name() {
+            missing.push(name.to_os_string());
+        } else {
+            break;
+        }
+        if !existing.pop() {
+            break;
+        }
+    }
+    let mut resolved = existing.canonicalize().unwrap_or(existing);
+    for name in missing.into_iter().rev() {
+        resolved.push(name);
+    }
+    resolved
+}
+
+fn under_root(path: &Path, root: &Path) -> bool {
+    let path = resolve_existing_prefix(path);
+    let root = resolve_existing_prefix(root);
+    path == root || path.starts_with(&root)
 }
 
 fn percent_decode(text: &str) -> String {
@@ -332,14 +531,29 @@ fn hex(byte: u8) -> Option<u8> {
     }
 }
 
+fn normalize_url_text(text: &str) -> String {
+    text.nfkc()
+        .map(|ch| match ch {
+            '\u{3002}' | '\u{ff0e}' | '\u{ff61}' => '.',
+            '\u{ff0f}' | '\u{2044}' | '\u{2215}' => '/',
+            '\u{ff3c}' => '\\',
+            other => other,
+        })
+        .collect()
+}
+
 fn check_url(text: &str, policy: &Value, reasons: &mut Vec<String>) {
-    let lowered = text.to_ascii_lowercase();
+    let normalized = normalize_url_text(text);
+    let lowered = normalized.to_ascii_lowercase();
     if !(lowered.starts_with("http://") || lowered.starts_with("https://")) {
         reasons.push("only http and https URLs are allowed".to_string());
         return;
     }
-    let rest = text.split_once("://").map(|(_, rest)| rest).unwrap_or("");
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let rest = normalized
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or("");
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or("");
     if authority.contains('@') {
         reasons.push("URL userinfo is not allowed".to_string());
         return;
@@ -348,26 +562,41 @@ fn check_url(text: &str, policy: &Value, reasons: &mut Vec<String>) {
         reasons.push("URL host is missing".to_string());
         return;
     };
-    if host.is_empty() {
+    let Some(canonical) = canonical_host(&host) else {
+        reasons.push("URL host is missing".to_string());
+        return;
+    };
+    if canonical.is_empty() {
         reasons.push("URL host is missing".to_string());
         return;
     }
-    if blocked_host(&host) {
-        reasons.push(format!("host '{host}' is not allowed"));
+    let allowed_hosts = list_field(policy, "allow_hosts");
+    let explicitly_allowed = allowed_hosts
+        .as_ref()
+        .is_some_and(|hosts| hosts.iter().any(|name| host_equal(name, &canonical)));
+    if blocked_host(&canonical) && !explicitly_allowed {
+        reasons.push(format!("host '{canonical}' is not allowed"));
         return;
     }
     if list_field(policy, "deny_hosts")
         .unwrap_or_default()
         .iter()
-        .any(|name| name.eq_ignore_ascii_case(&host))
+        .any(|name| host_equal(name, &canonical))
     {
-        reasons.push(format!("host '{host}' is denied"));
+        reasons.push(format!("host '{canonical}' is denied"));
         return;
     }
-    if let Some(allowed) = list_field(policy, "allow_hosts") {
-        if !allowed.iter().any(|name| name.eq_ignore_ascii_case(&host)) {
-            reasons.push(format!("host '{host}' is not on the allowlist"));
+    if let Some(allowed) = allowed_hosts {
+        if !allowed.iter().any(|name| host_equal(name, &canonical)) {
+            reasons.push(format!("host '{canonical}' is not on the allowlist"));
         }
+    }
+}
+
+fn host_equal(left: &str, right: &str) -> bool {
+    match (canonical_host(left), canonical_host(right)) {
+        (Some(left), Some(right)) => left == right,
+        _ => left.eq_ignore_ascii_case(right),
     }
 }
 
@@ -384,24 +613,257 @@ fn host_from_authority(authority: &str) -> Option<String> {
     } else {
         authority.to_string()
     };
-    Some(host.trim_end_matches('.').to_ascii_lowercase())
+    Some(host)
+}
+
+fn canonical_host(host: &str) -> Option<String> {
+    let normalized = normalize_url_text(host);
+    let host_only = normalized
+        .split(['/', '\\', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .rsplit('@')
+        .next()
+        .unwrap_or("");
+    let stripped = host_only
+        .trim()
+        .trim_end_matches('.')
+        .trim_matches(|ch| ch == '[' || ch == ']');
+    let without_zone = stripped.split('%').next().unwrap_or(stripped);
+    if without_zone.is_empty() {
+        return None;
+    }
+    if let Some(ip) = parse_special_ip(without_zone) {
+        return Some(ip.to_string());
+    }
+    let mut labels = Vec::new();
+    for label in without_zone.split('.') {
+        labels.push(punycode_label(label)?);
+    }
+    Some(labels.join(".").to_ascii_lowercase())
+}
+
+fn parse_special_ip(host: &str) -> Option<IpAddr> {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Some(unmap_ip(ip));
+    }
+    if let Some(v4) = parse_numeric_ipv4(host) {
+        return Some(IpAddr::V4(v4));
+    }
+    None
+}
+
+fn unmap_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return IpAddr::V4(v4);
+            }
+            if let Some(v4) = nat64_ipv4(v6) {
+                return IpAddr::V4(v4);
+            }
+            if let Some(v4) = ipv4_compatible(v6) {
+                return IpAddr::V4(v4);
+            }
+            IpAddr::V6(v6)
+        }
+        other => other,
+    }
+}
+
+fn ipv4_compatible(v6: Ipv6Addr) -> Option<Ipv4Addr> {
+    if v6.is_unspecified() || v6.is_loopback() {
+        return None;
+    }
+    let segments = v6.segments();
+    if segments[0..6] == [0, 0, 0, 0, 0, 0] {
+        return Some(ipv4_from_tail(segments[6], segments[7]));
+    }
+    None
+}
+
+fn ipv4_from_tail(high: u16, low: u16) -> Ipv4Addr {
+    Ipv4Addr::new(
+        (high >> 8) as u8,
+        (high & 0xff) as u8,
+        (low >> 8) as u8,
+        (low & 0xff) as u8,
+    )
+}
+
+fn nat64_ipv4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
+    let segments = v6.segments();
+    if segments[0] == 0x64 && segments[1] == 0xff9b && segments[2..6] == [0, 0, 0, 0] {
+        return Some(ipv4_from_tail(segments[6], segments[7]));
+    }
+    None
+}
+
+fn parse_numeric_ipv4(host: &str) -> Option<Ipv4Addr> {
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() == 1 {
+        return parse_u32_literal(labels[0]).map(Ipv4Addr::from);
+    }
+    if labels.iter().all(|label| integer_literal(label)) {
+        let mut octets = [0u8; 4];
+        if labels.len() == 4 {
+            for (index, label) in labels.iter().enumerate() {
+                octets[index] = u8::try_from(parse_u32_literal(label)?).ok()?;
+            }
+            return Some(Ipv4Addr::from(octets));
+        }
+        if labels.len() == 2 {
+            let head = parse_u32_literal(labels[0])?;
+            let tail = parse_u32_literal(labels[1])?;
+            if head <= 255 && tail <= 0x00ff_ffff {
+                return Some(Ipv4Addr::from((head << 24) | tail));
+            }
+        }
+        if labels.len() == 3 {
+            let head = parse_u32_literal(labels[0])?;
+            let mid = parse_u32_literal(labels[1])?;
+            let tail = parse_u32_literal(labels[2])?;
+            if head <= 255 && mid <= 255 && tail <= 0xffff {
+                return Some(Ipv4Addr::from((head << 24) | (mid << 16) | tail));
+            }
+        }
+    }
+    None
+}
+
+fn parse_u32_literal(label: &str) -> Option<u32> {
+    if let Some(hex) = label
+        .strip_prefix("0x")
+        .or_else(|| label.strip_prefix("0X"))
+    {
+        return u32::from_str_radix(hex, 16).ok();
+    }
+    if label.len() > 1 && label.starts_with('0') && label.chars().all(|ch| ch.is_ascii_digit()) {
+        return u32::from_str_radix(label, 8).ok();
+    }
+    label.parse().ok()
+}
+
+fn punycode_label(label: &str) -> Option<String> {
+    if label.is_ascii() {
+        return Some(label.to_ascii_lowercase());
+    }
+    let mut output = String::from("xn--");
+    let lower: Vec<char> = label.chars().flat_map(|ch| ch.to_lowercase()).collect();
+    let basic: String = lower.iter().copied().filter(char::is_ascii).collect();
+    output.push_str(&basic);
+    if !basic.is_empty() {
+        output.push('-');
+    }
+    let mut n = 128u32;
+    let mut delta = 0u32;
+    let mut bias = 72u32;
+    let mut handled = basic.chars().count();
+    let total = lower.len();
+    while handled < total {
+        let mut next = u32::MAX;
+        for ch in &lower {
+            let code = *ch as u32;
+            if code >= n && code < next {
+                next = code;
+            }
+        }
+        delta = delta.checked_add((next - n).checked_mul(handled as u32 + 1)?)?;
+        n = next;
+        for ch in &lower {
+            let code = *ch as u32;
+            if code < n {
+                delta = delta.checked_add(1)?;
+            }
+            if code == n {
+                let mut q = delta;
+                let mut k = 36u32;
+                loop {
+                    let t = if k <= bias {
+                        1
+                    } else if k >= bias + 26 {
+                        26
+                    } else {
+                        k - bias
+                    };
+                    if q < t {
+                        break;
+                    }
+                    output.push(puny_digit(t + ((q - t) % (36 - t)))?);
+                    q = (q - t) / (36 - t);
+                    k += 36;
+                }
+                output.push(puny_digit(q)?);
+                bias = adapt(delta, handled as u32 + 1, handled == basic.chars().count());
+                delta = 0;
+                handled += 1;
+            }
+        }
+        delta = delta.checked_add(1)?;
+        n = n.checked_add(1)?;
+    }
+    Some(output)
+}
+
+fn puny_digit(value: u32) -> Option<char> {
+    match value {
+        0..=25 => char::from_u32(value + u32::from(b'a')),
+        26..=35 => char::from_u32(value - 26 + u32::from(b'0')),
+        _ => None,
+    }
+}
+
+fn adapt(mut delta: u32, points: u32, first: bool) -> u32 {
+    delta = if first { delta / 700 } else { delta / 2 };
+    delta += delta / points;
+    let mut k = 0;
+    while delta > 35 * 26 / 2 {
+        delta /= 35;
+        k += 36;
+    }
+    k + (((35 + 1) * delta) / (delta + 38))
 }
 
 fn blocked_host(host: &str) -> bool {
-    if host == "localhost" || host.ends_with(".localhost") {
+    if host == "localhost"
+        || host.ends_with(".localhost")
+        || host == "metadata.google.internal"
+        || host == "metadata.goog"
+        || host == "instance-data"
+        || rebinding_host(host)
+    {
         return true;
     }
     if let Ok(ip) = host.parse::<IpAddr>() {
-        return blocked_ip(ip);
+        return blocked_ip(unmap_ip(ip));
     }
     noncanonical_numeric_host(host)
+}
+
+fn rebinding_host(host: &str) -> bool {
+    const SUFFIXES: &[&str] = &[
+        "nip.io",
+        "sslip.io",
+        "xip.io",
+        "localtest.me",
+        "lvh.me",
+        "metadata.google.internal",
+        "metadata.goog",
+    ];
+    SUFFIXES
+        .iter()
+        .any(|suffix| host == *suffix || host.ends_with(&format!(".{suffix}")))
 }
 
 fn blocked_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => blocked_v4(v4),
         IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
+            if let Some(v4) = v6
+                .to_ipv4_mapped()
+                .or_else(|| nat64_ipv4(v6))
+                .or_else(|| ipv4_compatible(v6))
+            {
                 return blocked_v4(v4);
             }
             v6.is_loopback()
@@ -422,6 +884,7 @@ fn blocked_v4(v4: Ipv4Addr) -> bool {
         || v4.is_multicast()
         || v4.is_broadcast()
         || (octets[0] == 100 && (64..=127).contains(&octets[1]))
+        || octets == [169, 254, 169, 254]
 }
 
 fn unique_local(v6: Ipv6Addr) -> bool {
@@ -454,17 +917,222 @@ fn check_command(text: &str, reasons: &mut Vec<String>) {
         reasons.push("shell metacharacters are not allowed".to_string());
     }
     let lowered = text.to_ascii_lowercase();
-    if lowered.contains("rm -rf") || lowered.contains("mkfs") || lowered.contains("dd if=") {
+    if destructive_rm(&lowered) || lowered.contains("mkfs") || lowered.contains("dd if=") {
         reasons.push("destructive command is not allowed".to_string());
     }
 }
 
-fn check_sql(text: &str, reasons: &mut Vec<String>) {
-    if text.contains(';') {
-        reasons.push("multiple SQL statements are not allowed".to_string());
+fn destructive_rm(text: &str) -> bool {
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    for (index, token) in tokens.iter().enumerate() {
+        let trimmed = token.trim_start_matches('\\');
+        let base = trimmed.rsplit('/').next().unwrap_or(trimmed);
+        if base != "rm" {
+            continue;
+        }
+        let mut recursive = false;
+        let mut force = false;
+        for flag in tokens.iter().skip(index + 1) {
+            if *flag == "--" {
+                break;
+            }
+            if *flag == "--recursive" {
+                recursive = true;
+            } else if *flag == "--force" {
+                force = true;
+            } else if let Some(flags) = flag.strip_prefix('-') {
+                if !flags.starts_with('-') {
+                    if flags.contains('r') {
+                        recursive = true;
+                    }
+                    if flags.contains('f') {
+                        force = true;
+                    }
+                }
+            }
+        }
+        if recursive && force {
+            return true;
+        }
     }
-    if DESTRUCTIVE_SQL.is_match(text) {
-        reasons.push("destructive SQL is not allowed".to_string());
+    text.contains("rm -rf") || text.contains("rm -fr")
+}
+
+struct SqlScan {
+    text: String,
+    unclosed_quote: bool,
+    unclosed_dollar: bool,
+    executable_comment: bool,
+}
+
+fn sql_scan(text: &str, backslash: bool, dollar: bool) -> SqlScan {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut index = 0;
+    let mut unclosed_quote = false;
+    let mut unclosed_dollar = false;
+    let mut executable_comment = false;
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch == '-' && chars.get(index + 1) == Some(&'-') {
+            index += 2;
+            while index < chars.len() && chars[index] != '\n' {
+                index += 1;
+            }
+            if index < chars.len() && chars[index] == '\n' {
+                out.push('\n');
+                index += 1;
+            }
+            out.push(' ');
+            continue;
+        }
+        if ch == '#' {
+            index += 1;
+            while index < chars.len() && chars[index] != '\n' {
+                index += 1;
+            }
+            if index < chars.len() && chars[index] == '\n' {
+                out.push('\n');
+                index += 1;
+            }
+            out.push(' ');
+            continue;
+        }
+        if ch == '/' && chars.get(index + 1) == Some(&'*') {
+            if chars.get(index + 2) == Some(&'!') {
+                executable_comment = true;
+            }
+            index += 2;
+            while index + 1 < chars.len() && !(chars[index] == '*' && chars[index + 1] == '/') {
+                index += 1;
+            }
+            if index + 1 < chars.len() {
+                index += 2;
+            } else {
+                index = chars.len();
+            }
+            out.push(' ');
+            continue;
+        }
+        if dollar {
+            if let Some((tag, content_start)) = dollar_open(&chars, index) {
+                let closer = format!("${tag}$");
+                if let Some(end) = find_dollar_close(&chars, content_start, &closer) {
+                    index = end;
+                    out.push(' ');
+                    continue;
+                }
+                unclosed_dollar = true;
+                out.push(' ');
+                out.extend(chars[content_start..].iter());
+                break;
+            }
+        }
+        if ch == '\'' || ch == '"' {
+            let quote = ch;
+            index += 1;
+            let mut closed = false;
+            let start = index;
+            while index < chars.len() {
+                if backslash && chars[index] == '\\' {
+                    index += 1;
+                    if index < chars.len() {
+                        index += 1;
+                    }
+                    continue;
+                }
+                if chars[index] == quote {
+                    if chars.get(index + 1) == Some(&quote) {
+                        index += 2;
+                        continue;
+                    }
+                    index += 1;
+                    closed = true;
+                    break;
+                }
+                index += 1;
+            }
+            if !closed {
+                unclosed_quote = true;
+                out.push(' ');
+                out.extend(chars[start..].iter());
+                break;
+            }
+            out.push(' ');
+            continue;
+        }
+        out.push(ch);
+        index += 1;
+    }
+    SqlScan {
+        text: out,
+        unclosed_quote,
+        unclosed_dollar,
+        executable_comment,
+    }
+}
+
+fn dollar_open(chars: &[char], start: usize) -> Option<(String, usize)> {
+    if chars.get(start) != Some(&'$') {
+        return None;
+    }
+    let mut index = start + 1;
+    if chars.get(index) == Some(&'$') {
+        return Some((String::new(), index + 1));
+    }
+    let first = *chars.get(index)?;
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return None;
+    }
+    index += 1;
+    while index < chars.len() && (chars[index].is_ascii_alphanumeric() || chars[index] == '_') {
+        index += 1;
+    }
+    if chars.get(index) == Some(&'$') {
+        let tag: String = chars[start + 1..index].iter().collect();
+        return Some((tag, index + 1));
+    }
+    None
+}
+
+fn find_dollar_close(chars: &[char], start: usize, closer: &str) -> Option<usize> {
+    let needle: Vec<char> = closer.chars().collect();
+    let mut index = start;
+    while index + needle.len() <= chars.len() {
+        if chars[index..index + needle.len()] == needle {
+            return Some(index + needle.len());
+        }
+        index += 1;
+    }
+    None
+}
+
+fn push_reason(reasons: &mut Vec<String>, reason: &str) {
+    if !reasons.iter().any(|existing| existing == reason) {
+        reasons.push(reason.to_string());
+    }
+}
+
+fn check_sql(text: &str, reasons: &mut Vec<String>) {
+    for backslash in [false, true] {
+        for dollar in [false, true] {
+            let scan = sql_scan(text, backslash, dollar);
+            if scan.executable_comment {
+                push_reason(reasons, "executable SQL comments are not allowed");
+            }
+            if scan.unclosed_quote {
+                push_reason(reasons, "unclosed SQL string literal is not allowed");
+            }
+            if scan.unclosed_dollar {
+                push_reason(reasons, "unclosed SQL dollar quote is not allowed");
+            }
+            if scan.text.contains(';') {
+                push_reason(reasons, "multiple SQL statements are not allowed");
+            }
+            if DESTRUCTIVE_SQL.is_match(&scan.text) {
+                push_reason(reasons, "destructive SQL is not allowed");
+            }
+        }
     }
 }
 
@@ -497,33 +1165,53 @@ mod tests {
                 }
             },
             "workspace_root": "/srv/app",
-            "mcp_tools": {"files": ["read_file"]}
+            "mcp_tools": {"files": ["read_file", "fetch", "run_sql", "shell"]},
+            "arg_types": {
+                "read_file": {"path": "path"},
+                "fetch": {"url": "url"},
+                "run_sql": {"query": "sql"},
+                "shell": {"command": "command"}
+            }
         }"#
     }
 
     #[test]
     fn deny_list_wins_over_allow_list() {
-        let call = r#"{"tool":"shell","arguments":{"command":"echo hi"}}"#;
+        let call = r#"{"tool":"shell","arguments":{"command":"echo hi"},"server":"files"}"#;
         let (allowed, reasons) = evaluate_action(call, policy());
         assert!(!allowed);
         assert!(reasons.iter().any(|reason| reason.contains("denied")));
     }
 
     #[test]
+    fn unset_allow_tools_denies_unless_mcp_lists_the_call() {
+        let open = r#"{"deny_tools":["shell"]}"#;
+        let call = r#"{"tool":"read_file","arguments":{}}"#;
+        assert!(!evaluate_action(call, open).0);
+        let mcp = r#"{"mcp_tools":{"files":["read_file"]}}"#;
+        let scoped = r#"{"tool":"read_file","arguments":{},"server":"files"}"#;
+        assert!(evaluate_action(scoped, mcp).0);
+        assert!(!evaluate_action(call, mcp).0);
+    }
+
+    #[test]
     fn traversal_and_private_hosts_are_denied() {
-        let path = r#"{"tool":"read_file","arguments":{"path":"../etc/passwd"}}"#;
+        let path = r#"{"tool":"read_file","arguments":{"path":"../etc/passwd"},"server":"files"}"#;
         assert!(!evaluate_action(path, policy()).0);
-        let encoded = r#"{"tool":"read_file","arguments":{"path":"%2e%2e/secret"}}"#;
+        let encoded =
+            r#"{"tool":"read_file","arguments":{"path":"%2e%2e/secret"},"server":"files"}"#;
         assert!(!evaluate_action(encoded, policy()).0);
-        let url = r#"{"tool":"fetch","arguments":{"url":"http://127.0.0.1/latest"}}"#;
+        let url =
+            r#"{"tool":"fetch","arguments":{"url":"http://127.0.0.1/latest"},"server":"files"}"#;
         assert!(!evaluate_action(url, policy()).0);
-        let allowed = r#"{"tool":"fetch","arguments":{"url":"https://api.example.com/v1"}}"#;
+        let allowed =
+            r#"{"tool":"fetch","arguments":{"url":"https://api.example.com/v1"},"server":"files"}"#;
         assert!(evaluate_action(allowed, policy()).0);
     }
 
     #[test]
     fn noncanonical_and_special_hosts_are_denied() {
-        let open = r#"{"allow_tools":["fetch"]}"#;
+        let open = r#"{"allow_tools":["fetch"],"arg_types":{"fetch":{"url":"url"}}}"#;
         for url in [
             "http://0x7f000001/",
             "http://127.1/",
@@ -534,6 +1222,9 @@ mod tests {
             "http://[::1]/",
             "http://[fc00::1]/",
             "http://[::ffff:127.0.0.1]/",
+            "http://[64:ff9b::7f00:1]/",
+            "http://[::1%25lo]/",
+            "http://169.254.169.254/",
         ] {
             let call = format!(r#"{{"tool":"fetch","arguments":{{"url":"{url}"}}}}"#);
             assert!(!evaluate_action(&call, open).0, "{url}");
@@ -547,7 +1238,7 @@ mod tests {
 
     #[test]
     fn destructive_sql_words_ignore_spacing_and_substrings() {
-        let open = r#"{"allow_tools":["run_sql"]}"#;
+        let open = r#"{"allow_tools":["run_sql"],"arg_types":{"run_sql":{"query":"sql"}}}"#;
         for query in [
             "DROP\nTABLE users",
             "DROP\tTABLE users",
@@ -559,6 +1250,103 @@ mod tests {
         }
         let safe = r#"{"tool":"run_sql","arguments":{"query":"SELECT raindrop FROM weather"}}"#;
         assert!(evaluate_action(safe, open).0);
+        let quoted = r#"{"tool":"run_sql","arguments":{"query":"SELECT 'drop table' FROM notes"}}"#;
+        assert!(evaluate_action(quoted, open).0);
+        let doubled =
+            r#"{"tool":"run_sql","arguments":{"query":"SELECT 'don''t drop table' FROM notes"}}"#;
+        assert!(evaluate_action(doubled, open).0);
+        let windows =
+            r#"{"tool":"run_sql","arguments":{"query":"SELECT 'C:\\new\\file' FROM docs"}}"#;
+        assert!(evaluate_action(windows, open).0);
+        let swallowed = serde_json::json!({
+            "tool": "run_sql",
+            "arguments": {"query": "SELECT 'a\\' ; DROP TABLE users"}
+        });
+        assert!(!evaluate_action(&swallowed.to_string(), open).0);
+        let escaped_slash = serde_json::json!({
+            "tool": "run_sql",
+            "arguments": {"query": "SELECT 'a\\\\'; DROP TABLE users"}
+        });
+        assert!(!evaluate_action(&escaped_slash.to_string(), open).0);
+        for query in [
+            "SELECT /* ' */ DROP TABLE users",
+            "SELECT 1 -- '\nDROP TABLE users",
+            "SELECT 'it\\'s safe'; DROP TABLE users",
+            "SELECT 'a\\'b'; DROP TABLE users; SELECT 'c\\'d'",
+            "SELECT /*!50000 DROP TABLE users */",
+            "SELECT 1 # '\nDROP TABLE users",
+            "SELECT $$a$$; DROP TABLE users",
+            "SELECT $$'; DROP TABLE users; $$",
+            "SELECT $tag$a$tag$; DROP TABLE users",
+            "SELECT $$a",
+        ] {
+            let call = serde_json::json!({"tool": "run_sql", "arguments": {"query": query}});
+            assert!(!evaluate_action(&call.to_string(), open).0, "{query}");
+        }
+    }
+
+    #[test]
+    fn out_of_range_ipv4_octet_is_not_truncated() {
+        assert!(parse_numeric_ipv4("1.2.3.260").is_none());
+        assert_ne!(canonical_host("1.2.3.260").as_deref(), Some("1.2.3.4"));
+        let open = r#"{"allow_tools":["fetch"],"arg_types":{"fetch":{"url":"url"}}}"#;
+        let call = r#"{"tool":"fetch","arguments":{"url":"http://1.2.3.260/"}}"#;
+        assert!(!evaluate_action(call, open).0);
+    }
+
+    #[test]
+    fn path_qualified_rm_and_fullwidth_slash_are_denied() {
+        let shell = r#"{"allow_tools":["shell"],"arg_types":{"shell":{"command":"command"}}}"#;
+        for command in ["/bin/rm --recursive --force /tmp", "sudo rm -r -f /tmp"] {
+            let call = serde_json::json!({"tool": "shell", "arguments": {"command": command}});
+            assert!(!evaluate_action(&call.to_string(), shell).0, "{command}");
+        }
+        let fetch = r#"{"allow_tools":["fetch"],"arg_types":{"fetch":{"url":"url"}}}"#;
+        let slash = "http://127.0.0.1\u{ff0f}x";
+        let call = serde_json::json!({"tool": "fetch", "arguments": {"url": slash}});
+        assert!(!evaluate_action(&call.to_string(), fetch).0);
+        let backslash = serde_json::json!({
+            "tool": "fetch",
+            "arguments": {"url": "http://127.0.0.1\\latest"}
+        });
+        assert!(!evaluate_action(&backslash.to_string(), fetch).0);
+        let escaped_rm = serde_json::json!({
+            "tool": "shell",
+            "arguments": {"command": "\\rm --recursive --force /tmp"}
+        });
+        assert!(!evaluate_action(&escaped_rm.to_string(), shell).0);
+    }
+
+    #[test]
+    fn rebinding_compatible_and_short_ipv4_hosts_are_denied() {
+        let open = r#"{"allow_tools":["fetch"],"arg_types":{"fetch":{"url":"url"}}}"#;
+        for url in [
+            "http://127.0.0.1.nip.io/",
+            "http://a.sslip.io/",
+            "http://foo.xip.io/",
+            "http://sub.localtest.me/",
+            "http://sub.lvh.me/",
+            "http://sub.metadata.google.internal/",
+            "http://[::127.0.0.1]/",
+            "http://[::7f00:1]/",
+            "http://127.0.1/",
+        ] {
+            let call = format!(r#"{{"tool":"fetch","arguments":{{"url":"{url}"}}}}"#);
+            assert!(!evaluate_action(&call, open).0, "{url}");
+        }
+        assert_eq!(canonical_host("127.0.1").as_deref(), Some("127.0.0.1"));
+        assert!(host_equal("127.0.1", "127.0.0.1"));
+        let allowed = r#"{"allow_tools":["fetch"],"allow_hosts":["127.0.0.1"],"arg_types":{"fetch":{"url":"url"}}}"#;
+        let short = r#"{"tool":"fetch","arguments":{"url":"http://127.0.1/"}}"#;
+        assert!(evaluate_action(short, allowed).0);
+    }
+
+    #[test]
+    fn expanding_unicode_label_punycode_terminates() {
+        let encoded = canonical_host("İ.example").expect("host");
+        assert!(encoded.starts_with("xn--"), "{encoded}");
+        assert!(encoded.ends_with(".example"), "{encoded}");
+        assert!(encoded.is_ascii(), "{encoded}");
     }
 
     #[test]
@@ -566,7 +1354,13 @@ mod tests {
         assert!(!evaluate_action("[]", policy()).0);
         assert!(!evaluate_action(r#"{"arguments":{}}"#, policy()).0);
         assert!(!evaluate_action(r#"{"tool":"read_file","arguments":[]}"#, policy()).0);
-        assert!(!evaluate_action(r#"{"tool":"read_file","arguments":{"path":1}}"#, policy()).0);
+        assert!(
+            !evaluate_action(
+                r#"{"tool":"read_file","arguments":{"path":1},"server":"files"}"#,
+                policy()
+            )
+            .0
+        );
     }
 }
 

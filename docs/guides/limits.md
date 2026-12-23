@@ -2,7 +2,7 @@
 
 Ferroguard is a library of heuristics. Use it as one check in your own system.
 
-- The default install does not call a model. The optional `ml` extra runs two local ONNX stages: the injection classifier and the DistilBERT person-name stage. Neither result decides that a prompt or a reply is safe. `guard_action` is a separate allow or deny for one tool or MCP call. A missing policy denies the call.
+- The default install does not call a model. The optional `ml` extra runs two local ONNX stages: the injection classifier and the DistilBERT person-name stage. Neither result decides that a prompt or a reply is safe. `guard_action` is a separate allow or deny for one tool or MCP call. A missing policy denies the call. A policy with `allow_tools` unset denies every tool unless `mcp_tools` lists that server and tool.
 - It does not claim GDPR compliance, SOC 2 coverage, or a benchmark score.
 - PII detection is regex and context rules. It misses text outside those rules and it can redact text you did not expect.
 - Injection detection is a score over known patterns. Novel wording can score under `0.5` and still be unwanted.

@@ -76,7 +76,7 @@ When `use_ml=True`, `pre_process` also runs `OnnxNameStage` and `OnnxInjectionSt
 
 ## Actions
 
-`guard_action(call)` checks one tool or MCP call and returns `allowed` plus `reasons`. The call is a dict with `tool`, an `arguments` object, and an optional MCP `server`. Deny lists win over allow lists. A missing policy, a malformed call, a path with `..`, a private or non-allowlisted URL host, a shell metacharacter, destructive SQL, or a secret in an argument is denied. `guard_action_async` matches the sync result. The default registry does not add an action guard, so `pre_process`, `post_process`, and `stream_output` stay unchanged.
+`guard_action(call)` checks one tool or MCP call and returns `allowed` plus `reasons`. The call is a dict with `tool`, an `arguments` object, and an MCP `server` when `mcp_tools` is set. Deny lists win over allow lists. `allow_tools=None` denies every tool unless `mcp_tools` lists that server and tool. Tool and server names match without regard to case. `arg_types` names each argument as `url`, `path`, `command`, `sql`, or `text`. Only those declared arguments are checked for hosts, paths, shell, and SQL. A missing policy, a malformed call, an unknown policy field, a path outside `workspace_root` after `~` and environment expansion, a private or non-allowlisted URL host, a shell metacharacter, destructive SQL outside a string literal, or a secret in an argument is denied. `guard_action_async` matches the sync result. The default registry does not add an action guard, so `pre_process`, `post_process`, and `stream_output` stay unchanged.
 
 ## Your own guard
 

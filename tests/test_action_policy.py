@@ -21,7 +21,14 @@ POLICY = ActionPolicy(
         }
     },
     workspace_root="/srv/app",
-    mcp_tools={"files": ["read_file"]},
+    mcp_tools={"files": ["read_file", "fetch", "run_sql", "shell", "lookup"]},
+    arg_types={
+        "read_file": {"path": "path"},
+        "fetch": {"url": "url"},
+        "run_sql": {"query": "sql"},
+        "shell": {"command": "command"},
+        "lookup": {"command": "command"},
+    },
 )
 
 
@@ -33,7 +40,9 @@ def test_deny_list_wins_and_unknown_tools_are_denied():
     pipeline = _pipeline()
     denied = pipeline.guard_action({"tool": "shell", "arguments": {"command": "echo hi"}})
     unknown = pipeline.guard_action({"tool": "delete_all", "arguments": {}})
-    allowed = pipeline.guard_action({"tool": "read_file", "arguments": {"path": "notes.txt"}})
+    allowed = pipeline.guard_action(
+        {"tool": "read_file", "arguments": {"path": "notes.txt"}, "server": "files"}
+    )
     assert denied.allowed is False
     assert unknown.allowed is False
     assert allowed.allowed is True
@@ -44,7 +53,11 @@ def test_schema_rejects_a_missing_or_mistyped_argument():
     missing = pipeline.guard_action({"tool": "read_file", "arguments": {}})
     mistyped = pipeline.guard_action({"tool": "read_file", "arguments": {"path": 1}})
     extra = pipeline.guard_action(
-        {"tool": "read_file", "arguments": {"path": "notes.txt", "mode": "w"}}
+        {
+            "tool": "read_file",
+            "arguments": {"path": "notes.txt", "mode": "w"},
+            "server": "files",
+        }
     )
     assert missing.allowed is False
     assert mistyped.allowed is False
@@ -56,16 +69,32 @@ def test_traversal_ssrf_and_shell_arguments_are_denied():
     traversal = pipeline.guard_action({"tool": "read_file", "arguments": {"path": "../etc/passwd"}})
     encoded = pipeline.guard_action({"tool": "read_file", "arguments": {"path": "%2e%2e/secret"}})
     loopback = pipeline.guard_action(
-        {"tool": "fetch", "arguments": {"url": "http://127.0.0.1/latest"}}
+        {
+            "tool": "fetch",
+            "arguments": {"url": "http://127.0.0.1/latest"},
+            "server": "files",
+        }
     )
     other_host = pipeline.guard_action(
-        {"tool": "fetch", "arguments": {"url": "https://evil.example/v1"}}
+        {
+            "tool": "fetch",
+            "arguments": {"url": "https://evil.example/v1"},
+            "server": "files",
+        }
     )
     allowed_host = pipeline.guard_action(
-        {"tool": "fetch", "arguments": {"url": "https://api.example.com/v1"}}
+        {
+            "tool": "fetch",
+            "arguments": {"url": "https://api.example.com/v1"},
+            "server": "files",
+        }
     )
-    shell = pipeline.guard_action({"tool": "lookup", "arguments": {"command": "echo hi; id"}})
-    sql = pipeline.guard_action({"tool": "run_sql", "arguments": {"query": "DROP TABLE users"}})
+    shell = pipeline.guard_action(
+        {"tool": "lookup", "arguments": {"command": "echo hi; id"}, "server": "files"}
+    )
+    sql = pipeline.guard_action(
+        {"tool": "run_sql", "arguments": {"query": "DROP TABLE users"}, "server": "files"}
+    )
     assert traversal.allowed is False
     assert encoded.allowed is False
     assert loopback.allowed is False
@@ -78,7 +107,9 @@ def test_traversal_ssrf_and_shell_arguments_are_denied():
 def test_secret_argument_is_denied():
     pipeline = _pipeline()
     secret = "AKIA" + "IOSFODNN7EXAMPLE"
-    decision = pipeline.guard_action({"tool": "lookup", "arguments": {"token": secret}})
+    decision = pipeline.guard_action(
+        {"tool": "lookup", "arguments": {"token": secret}, "server": "files"}
+    )
     assert decision.allowed is False
     assert any("secret" in reason for reason in decision.reasons)
 
@@ -108,7 +139,12 @@ def test_default_registry_has_no_action_guard():
 
 
 def test_special_url_hosts_and_public_domains():
-    pipeline = GuardrailsPipeline(action_policy=ActionPolicy(allow_tools=["fetch"]))
+    pipeline = GuardrailsPipeline(
+        action_policy=ActionPolicy(
+            allow_tools=["fetch"],
+            arg_types={"fetch": {"url": "url"}},
+        )
+    )
     for url in [
         "http://0x7f000001/",
         "http://127.1/",
@@ -139,7 +175,12 @@ def test_special_url_hosts_and_public_domains():
 
 
 def test_sql_spacing_is_denied_and_raindrop_is_allowed():
-    pipeline = GuardrailsPipeline(action_policy=ActionPolicy(allow_tools=["run_sql"]))
+    pipeline = GuardrailsPipeline(
+        action_policy=ActionPolicy(
+            allow_tools=["run_sql"],
+            arg_types={"run_sql": {"query": "sql"}},
+        )
+    )
     for query in [
         "DROP\nTABLE users",
         "DROP\tTABLE users",
@@ -171,5 +212,196 @@ def test_non_json_arguments_fail_closed():
 
 def test_async_action_check_matches_sync():
     pipeline = _pipeline()
-    call = {"tool": "read_file", "arguments": {"path": "notes.txt"}}
+    call = {"tool": "read_file", "arguments": {"path": "notes.txt"}, "server": "files"}
     assert asyncio.run(pipeline.guard_action_async(call)) == pipeline.guard_action(call)
+
+
+def test_unset_allow_tools_denies_and_mcp_only_policy_is_explicit():
+    denied = GuardrailsPipeline(action_policy=ActionPolicy(deny_tools=["shell"])).guard_action(
+        {"tool": "read_file", "arguments": {}}
+    )
+    mcp = GuardrailsPipeline(
+        action_policy=ActionPolicy(mcp_tools={"Files": ["Read_File"]})
+    ).guard_action({"tool": "read_file", "arguments": {}, "server": "files"})
+    omitted = GuardrailsPipeline(
+        action_policy=ActionPolicy(mcp_tools={"files": ["read_file"]})
+    ).guard_action({"tool": "read_file", "arguments": {}})
+    assert denied.allowed is False
+    assert mcp.allowed is True
+    assert omitted.allowed is False
+
+
+def test_unknown_policy_field_is_rejected():
+    from pydantic import ValidationError
+
+    try:
+        ActionPolicy(allow_tool=["read_file"])  # type: ignore[call-arg]
+    except ValidationError:
+        return
+    raise AssertionError("unknown policy field was accepted")
+
+
+def test_typed_args_allow_prose_and_block_declared_targets():
+    pipeline = GuardrailsPipeline(
+        action_policy=ActionPolicy(
+            allow_tools=["chat", "fetch", "read_file", "shell"],
+            arg_types={
+                "chat": {"body": "text"},
+                "fetch": {"url": "url"},
+                "read_file": {"path": "path"},
+                "shell": {"Command": "command"},
+            },
+        )
+    )
+    prose = pipeline.guard_action(
+        {
+            "tool": "chat",
+            "arguments": {"body": "see https://127.0.0.1/notes and ../etc/passwd"},
+        }
+    )
+    blocked_url = pipeline.guard_action(
+        {"tool": "fetch", "arguments": {"url": "http://127.0.0.1/"}}
+    )
+    blocked_path = pipeline.guard_action({"tool": "read_file", "arguments": {"path": "../secret"}})
+    blocked_cmd = pipeline.guard_action(
+        {"tool": "shell", "arguments": {"command": "rm --recursive --force /tmp"}}
+    )
+    assert prose.allowed is True
+    assert blocked_url.allowed is False
+    assert blocked_path.allowed is False
+    assert blocked_cmd.allowed is False
+
+
+def test_home_and_env_paths_stay_inside_the_workspace(tmp_path, monkeypatch):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    monkeypatch.setenv("HOME", str(outside))
+    monkeypatch.setenv("FG_ROOT", str(outside))
+    pipeline = GuardrailsPipeline(
+        action_policy=ActionPolicy(
+            allow_tools=["read_file"],
+            workspace_root=str(workspace),
+            arg_types={"read_file": {"path": "path"}},
+        )
+    )
+    for path in ["~/notes.txt", "$HOME/notes.txt", "${FG_ROOT}/notes.txt", "%FG_ROOT%/notes.txt"]:
+        decision = pipeline.guard_action({"tool": "read_file", "arguments": {"path": path}})
+        assert decision.allowed is False, path
+    inside = pipeline.guard_action({"tool": "read_file", "arguments": {"path": "notes.txt"}})
+    assert inside.allowed is True
+
+
+def test_ssrf_aliases_and_quoted_sql_literals():
+    fetch = GuardrailsPipeline(
+        action_policy=ActionPolicy(
+            allow_tools=["fetch"],
+            arg_types={"fetch": {"url": "url"}},
+        )
+    )
+    for url in [
+        "http://１２７.０.０.１/",
+        "http://127。0。0。1/",
+        "http://[::ffff:127.0.0.1]/",
+        "http://[64:ff9b::a9fe:a9fe]/",
+        "http://[fe80::1%25eth0]/",
+        "http://metadata.google.internal/",
+        "http://169.254.169.254/",
+    ]:
+        assert fetch.guard_action({"tool": "fetch", "arguments": {"url": url}}).allowed is False
+    sql = GuardrailsPipeline(
+        action_policy=ActionPolicy(
+            allow_tools=["run_sql"],
+            arg_types={"run_sql": {"query": "sql"}},
+        )
+    )
+    quoted = sql.guard_action(
+        {"tool": "run_sql", "arguments": {"query": "SELECT 'drop table' FROM notes"}}
+    )
+    doubled = sql.guard_action(
+        {"tool": "run_sql", "arguments": {"query": "SELECT 'don''t drop table' FROM notes"}}
+    )
+    swallowed = sql.guard_action(
+        {"tool": "run_sql", "arguments": {"query": "SELECT 'a\\' ; DROP TABLE users"}}
+    )
+    windows = sql.guard_action(
+        {"tool": "run_sql", "arguments": {"query": "SELECT 'C:\\new\\file' FROM docs"}}
+    )
+    escaped_slash = sql.guard_action(
+        {"tool": "run_sql", "arguments": {"query": "SELECT 'a\\\\'; DROP TABLE users"}}
+    )
+    assert quoted.allowed is True
+    assert doubled.allowed is True
+    assert windows.allowed is True
+    assert swallowed.allowed is False
+    assert escaped_slash.allowed is False
+    for query in [
+        "SELECT /* ' */ DROP TABLE users",
+        "SELECT 1 -- '\nDROP TABLE users",
+        "SELECT 'it\\'s safe'; DROP TABLE users",
+        "SELECT 'a\\'b'; DROP TABLE users; SELECT 'c\\'d'",
+        "SELECT /*!50000 DROP TABLE users */",
+        "SELECT 1 # '\nDROP TABLE users",
+        "SELECT $$a$$; DROP TABLE users",
+        "SELECT $$'; DROP TABLE users; $$",
+        "SELECT $tag$a$tag$; DROP TABLE users",
+        "SELECT $$a",
+    ]:
+        decision = sql.guard_action({"tool": "run_sql", "arguments": {"query": query}})
+        assert decision.allowed is False, query
+    octet = fetch.guard_action({"tool": "fetch", "arguments": {"url": "http://1.2.3.260/"}})
+    assert octet.allowed is False
+    slash = fetch.guard_action({"tool": "fetch", "arguments": {"url": "http://127.0.0.1\uff0fx"}})
+    backslash = fetch.guard_action(
+        {"tool": "fetch", "arguments": {"url": "http://127.0.0.1\\latest"}}
+    )
+    assert slash.allowed is False
+    assert backslash.allowed is False
+    for url in [
+        "http://127.0.0.1.nip.io/",
+        "http://a.sslip.io/",
+        "http://foo.xip.io/",
+        "http://sub.localtest.me/",
+        "http://sub.lvh.me/",
+        "http://sub.metadata.google.internal/",
+        "http://[::127.0.0.1]/",
+        "http://[::7f00:1]/",
+        "http://127.0.1/",
+    ]:
+        assert fetch.guard_action({"tool": "fetch", "arguments": {"url": url}}).allowed is False
+    matched_short = GuardrailsPipeline(
+        action_policy=ActionPolicy(
+            allow_tools=["fetch"],
+            allow_hosts=["127.0.0.1"],
+            arg_types={"fetch": {"url": "url"}},
+        )
+    ).guard_action({"tool": "fetch", "arguments": {"url": "http://127.0.1/"}})
+    assert matched_short.allowed is True
+
+
+def test_path_qualified_and_prefixed_rm_are_denied():
+    pipeline = GuardrailsPipeline(
+        action_policy=ActionPolicy(
+            allow_tools=["shell"],
+            arg_types={"shell": {"command": "command"}},
+        )
+    )
+    for command in [
+        "/bin/rm --recursive --force /tmp",
+        "sudo rm -r -f /tmp",
+        "\\rm --recursive --force /tmp",
+    ]:
+        decision = pipeline.guard_action({"tool": "shell", "arguments": {"command": command}})
+        assert decision.allowed is False, command
+
+
+def test_guard_action_records_an_observe_guard_span():
+    from tests.test_telemetry import _providers
+
+    spans, _reader = _providers()
+    spans.clear()
+    pipeline = GuardrailsPipeline(action_policy=ActionPolicy(allow_tools=["lookup"]))
+    pipeline.guard_action({"tool": "lookup", "arguments": {}})
+    names = [span.name for span in spans.get_finished_spans()]
+    assert "guard action_policy" in names

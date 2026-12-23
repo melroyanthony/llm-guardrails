@@ -5,14 +5,20 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from llm_guardrails._core import action_evaluate
 from llm_guardrails._threads import run_blocking
 
 
 class ActionPolicy(BaseModel):
-    """Policy for ``guard_action``. Deny lists win over allow lists."""
+    """Policy for ``guard_action``. Deny lists win over allow lists.
+
+    ``allow_tools=None`` denies every tool unless ``mcp_tools`` lists that
+    MCP server and tool. An unknown field is rejected.
+    """
+
+    model_config = ConfigDict(extra="forbid")
 
     allow_tools: list[str] | None = None
     deny_tools: list[str] = Field(default_factory=list)
@@ -21,6 +27,7 @@ class ActionPolicy(BaseModel):
     mcp_tools: dict[str, list[str]] | None = None
     schemas: dict[str, dict[str, Any]] | None = None
     workspace_root: str | None = None
+    arg_types: dict[str, dict[str, str]] | None = None
 
 
 class ActionDecision(BaseModel):
