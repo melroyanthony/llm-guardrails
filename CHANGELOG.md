@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.9.0](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.9.0) (2026-12-23)
+
+### Breaking changes
+
+* fix(action)!: close guard_action bypasses and default-deny
+
 ## [0.8.9](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.8.9) (2026-12-23)
 
 ### Chores
