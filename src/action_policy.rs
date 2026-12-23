@@ -708,7 +708,7 @@ fn parse_numeric_ipv4(host: &str) -> Option<Ipv4Addr> {
         let mut octets = [0u8; 4];
         if labels.len() == 4 {
             for (index, label) in labels.iter().enumerate() {
-                octets[index] = parse_u32_literal(label)? as u8;
+                octets[index] = u8::try_from(parse_u32_literal(label)?).ok()?;
             }
             return Some(Ipv4Addr::from(octets));
         }
@@ -958,72 +958,181 @@ fn destructive_rm(text: &str) -> bool {
     text.contains("rm -rf") || text.contains("rm -fr")
 }
 
-fn sql_without_literals(text: &str) -> (String, bool) {
+struct SqlScan {
+    text: String,
+    unclosed_quote: bool,
+    unclosed_dollar: bool,
+    executable_comment: bool,
+}
+
+fn sql_scan(text: &str, backslash: bool, dollar: bool) -> SqlScan {
+    let chars: Vec<char> = text.chars().collect();
     let mut out = String::new();
-    let mut chars = text.chars().peekable();
-    let mut unclosed = false;
-    while let Some(ch) = chars.next() {
-        if ch == '-' && chars.peek() == Some(&'-') {
-            chars.next();
-            for next in chars.by_ref() {
-                if next == '\n' {
-                    out.push('\n');
-                    break;
-                }
+    let mut index = 0;
+    let mut unclosed_quote = false;
+    let mut unclosed_dollar = false;
+    let mut executable_comment = false;
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch == '-' && chars.get(index + 1) == Some(&'-') {
+            index += 2;
+            while index < chars.len() && chars[index] != '\n' {
+                index += 1;
+            }
+            if index < chars.len() && chars[index] == '\n' {
+                out.push('\n');
+                index += 1;
             }
             out.push(' ');
             continue;
         }
-        if ch == '/' && chars.peek() == Some(&'*') {
-            chars.next();
-            while let Some(next) = chars.next() {
-                if next == '*' && chars.peek() == Some(&'/') {
-                    chars.next();
-                    break;
-                }
+        if ch == '#' {
+            index += 1;
+            while index < chars.len() && chars[index] != '\n' {
+                index += 1;
+            }
+            if index < chars.len() && chars[index] == '\n' {
+                out.push('\n');
+                index += 1;
             }
             out.push(' ');
             continue;
+        }
+        if ch == '/' && chars.get(index + 1) == Some(&'*') {
+            if chars.get(index + 2) == Some(&'!') {
+                executable_comment = true;
+            }
+            index += 2;
+            while index + 1 < chars.len() && !(chars[index] == '*' && chars[index + 1] == '/') {
+                index += 1;
+            }
+            if index + 1 < chars.len() {
+                index += 2;
+            } else {
+                index = chars.len();
+            }
+            out.push(' ');
+            continue;
+        }
+        if dollar {
+            if let Some((tag, content_start)) = dollar_open(&chars, index) {
+                let closer = format!("${tag}$");
+                if let Some(end) = find_dollar_close(&chars, content_start, &closer) {
+                    index = end;
+                    out.push(' ');
+                    continue;
+                }
+                unclosed_dollar = true;
+                out.push(' ');
+                out.extend(chars[content_start..].iter());
+                break;
+            }
         }
         if ch == '\'' || ch == '"' {
             let quote = ch;
+            index += 1;
             let mut closed = false;
-            let mut rest = String::new();
-            while let Some(next) = chars.next() {
-                if next == quote {
-                    if chars.peek() == Some(&quote) {
-                        chars.next();
+            let start = index;
+            while index < chars.len() {
+                if backslash && chars[index] == '\\' {
+                    index += 1;
+                    if index < chars.len() {
+                        index += 1;
+                    }
+                    continue;
+                }
+                if chars[index] == quote {
+                    if chars.get(index + 1) == Some(&quote) {
+                        index += 2;
                         continue;
                     }
+                    index += 1;
                     closed = true;
                     break;
                 }
-                rest.push(next);
+                index += 1;
             }
             if !closed {
-                unclosed = true;
+                unclosed_quote = true;
                 out.push(' ');
-                out.push_str(&rest);
+                out.extend(chars[start..].iter());
                 break;
             }
             out.push(' ');
             continue;
         }
         out.push(ch);
+        index += 1;
     }
-    (out, unclosed)
+    SqlScan {
+        text: out,
+        unclosed_quote,
+        unclosed_dollar,
+        executable_comment,
+    }
+}
+
+fn dollar_open(chars: &[char], start: usize) -> Option<(String, usize)> {
+    if chars.get(start) != Some(&'$') {
+        return None;
+    }
+    let mut index = start + 1;
+    if chars.get(index) == Some(&'$') {
+        return Some((String::new(), index + 1));
+    }
+    let first = *chars.get(index)?;
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return None;
+    }
+    index += 1;
+    while index < chars.len() && (chars[index].is_ascii_alphanumeric() || chars[index] == '_') {
+        index += 1;
+    }
+    if chars.get(index) == Some(&'$') {
+        let tag: String = chars[start + 1..index].iter().collect();
+        return Some((tag, index + 1));
+    }
+    None
+}
+
+fn find_dollar_close(chars: &[char], start: usize, closer: &str) -> Option<usize> {
+    let needle: Vec<char> = closer.chars().collect();
+    let mut index = start;
+    while index + needle.len() <= chars.len() {
+        if chars[index..index + needle.len()] == needle {
+            return Some(index + needle.len());
+        }
+        index += 1;
+    }
+    None
+}
+
+fn push_reason(reasons: &mut Vec<String>, reason: &str) {
+    if !reasons.iter().any(|existing| existing == reason) {
+        reasons.push(reason.to_string());
+    }
 }
 
 fn check_sql(text: &str, reasons: &mut Vec<String>) {
-    let (scanned, unclosed) = sql_without_literals(text);
-    if unclosed {
-        reasons.push("unclosed SQL string literal is not allowed".to_string());
-    }
-    if scanned.contains(';') {
-        reasons.push("multiple SQL statements are not allowed".to_string());
-    }
-    if DESTRUCTIVE_SQL.is_match(&scanned) {
-        reasons.push("destructive SQL is not allowed".to_string());
+    for backslash in [false, true] {
+        for dollar in [false, true] {
+            let scan = sql_scan(text, backslash, dollar);
+            if scan.executable_comment {
+                push_reason(reasons, "executable SQL comments are not allowed");
+            }
+            if scan.unclosed_quote {
+                push_reason(reasons, "unclosed SQL string literal is not allowed");
+            }
+            if scan.unclosed_dollar {
+                push_reason(reasons, "unclosed SQL dollar quote is not allowed");
+            }
+            if scan.text.contains(';') {
+                push_reason(reasons, "multiple SQL statements are not allowed");
+            }
+            if DESTRUCTIVE_SQL.is_match(&scan.text) {
+                push_reason(reasons, "destructive SQL is not allowed");
+            }
+        }
     }
 }
 
@@ -1146,19 +1255,43 @@ mod tests {
         let doubled =
             r#"{"tool":"run_sql","arguments":{"query":"SELECT 'don''t drop table' FROM notes"}}"#;
         assert!(evaluate_action(doubled, open).0);
+        let windows =
+            r#"{"tool":"run_sql","arguments":{"query":"SELECT 'C:\\new\\file' FROM docs"}}"#;
+        assert!(evaluate_action(windows, open).0);
         let swallowed = serde_json::json!({
             "tool": "run_sql",
             "arguments": {"query": "SELECT 'a\\' ; DROP TABLE users"}
         });
         assert!(!evaluate_action(&swallowed.to_string(), open).0);
+        let escaped_slash = serde_json::json!({
+            "tool": "run_sql",
+            "arguments": {"query": "SELECT 'a\\\\'; DROP TABLE users"}
+        });
+        assert!(!evaluate_action(&escaped_slash.to_string(), open).0);
         for query in [
             "SELECT /* ' */ DROP TABLE users",
             "SELECT 1 -- '\nDROP TABLE users",
             "SELECT 'it\\'s safe'; DROP TABLE users",
+            "SELECT 'a\\'b'; DROP TABLE users; SELECT 'c\\'d'",
+            "SELECT /*!50000 DROP TABLE users */",
+            "SELECT 1 # '\nDROP TABLE users",
+            "SELECT $$a$$; DROP TABLE users",
+            "SELECT $$'; DROP TABLE users; $$",
+            "SELECT $tag$a$tag$; DROP TABLE users",
+            "SELECT $$a",
         ] {
             let call = serde_json::json!({"tool": "run_sql", "arguments": {"query": query}});
             assert!(!evaluate_action(&call.to_string(), open).0, "{query}");
         }
+    }
+
+    #[test]
+    fn out_of_range_ipv4_octet_is_not_truncated() {
+        assert!(parse_numeric_ipv4("1.2.3.260").is_none());
+        assert_ne!(canonical_host("1.2.3.260").as_deref(), Some("1.2.3.4"));
+        let open = r#"{"allow_tools":["fetch"],"arg_types":{"fetch":{"url":"url"}}}"#;
+        let call = r#"{"tool":"fetch","arguments":{"url":"http://1.2.3.260/"}}"#;
+        assert!(!evaluate_action(call, open).0);
     }
 
     #[test]

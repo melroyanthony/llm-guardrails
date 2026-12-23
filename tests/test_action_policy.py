@@ -325,16 +325,33 @@ def test_ssrf_aliases_and_quoted_sql_literals():
     swallowed = sql.guard_action(
         {"tool": "run_sql", "arguments": {"query": "SELECT 'a\\' ; DROP TABLE users"}}
     )
+    windows = sql.guard_action(
+        {"tool": "run_sql", "arguments": {"query": "SELECT 'C:\\new\\file' FROM docs"}}
+    )
+    escaped_slash = sql.guard_action(
+        {"tool": "run_sql", "arguments": {"query": "SELECT 'a\\\\'; DROP TABLE users"}}
+    )
     assert quoted.allowed is True
     assert doubled.allowed is True
+    assert windows.allowed is True
     assert swallowed.allowed is False
+    assert escaped_slash.allowed is False
     for query in [
         "SELECT /* ' */ DROP TABLE users",
         "SELECT 1 -- '\nDROP TABLE users",
         "SELECT 'it\\'s safe'; DROP TABLE users",
+        "SELECT 'a\\'b'; DROP TABLE users; SELECT 'c\\'d'",
+        "SELECT /*!50000 DROP TABLE users */",
+        "SELECT 1 # '\nDROP TABLE users",
+        "SELECT $$a$$; DROP TABLE users",
+        "SELECT $$'; DROP TABLE users; $$",
+        "SELECT $tag$a$tag$; DROP TABLE users",
+        "SELECT $$a",
     ]:
         decision = sql.guard_action({"tool": "run_sql", "arguments": {"query": query}})
         assert decision.allowed is False, query
+    octet = fetch.guard_action({"tool": "fetch", "arguments": {"url": "http://1.2.3.260/"}})
+    assert octet.allowed is False
     slash = fetch.guard_action({"tool": "fetch", "arguments": {"url": "http://127.0.0.1\uff0fx"}})
     backslash = fetch.guard_action(
         {"tool": "fetch", "arguments": {"url": "http://127.0.0.1\\latest"}}
