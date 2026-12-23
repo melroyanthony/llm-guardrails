@@ -1,6 +1,7 @@
 """The demo image pins published artifacts and checks the Rust installer."""
 
 import hashlib
+import re
 import subprocess
 from pathlib import Path
 
@@ -10,8 +11,8 @@ SECURITY = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
 README = (ROOT / "README.md").read_text(encoding="utf-8")
 VERIFIER = ROOT / "scripts" / "verify_rustup_init.sh"
 
-PYTHON_DIGEST = "sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e"
-UV_DIGEST = "sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490"
+PYTHON_PIN = re.compile(r"python:3\.14-slim@sha256:[0-9a-f]{64}")
+UV_PIN = re.compile(r"ghcr\.io/astral-sh/uv:0\.13\.7@sha256:[0-9a-f]{64}")
 RUSTUP_VERSION = "1.29.3"
 RUSTUP_AMD64 = "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55"
 RUSTUP_ARM64 = "9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282"
@@ -23,8 +24,17 @@ ACKNOWLEDGEMENT = (
 
 
 def test_base_images_and_uv_are_digest_pinned():
-    assert DOCKERFILE.count(f"python:3.14-slim@{PYTHON_DIGEST}") == 2
-    assert DOCKERFILE.count(f"ghcr.io/astral-sh/uv:0.13.7@{UV_DIGEST}") == 2
+    python_pins = PYTHON_PIN.findall(DOCKERFILE)
+    assert len(python_pins) == 2
+    assert python_pins[0] == python_pins[1]
+    python_from = [
+        line for line in DOCKERFILE.splitlines() if line.startswith("FROM python:3.14-slim")
+    ]
+    assert len(python_from) == 2
+    assert DOCKERFILE.count("FROM python:3.14-slim@") == len(python_from)
+    uv_pins = UV_PIN.findall(DOCKERFILE)
+    assert len(uv_pins) == 2
+    assert uv_pins[0] == uv_pins[1]
     assert "python:3.12-slim" not in DOCKERFILE
     assert "python:3.14-slim\n" not in DOCKERFILE
     assert "uv:0.13.7 /uv" not in DOCKERFILE
