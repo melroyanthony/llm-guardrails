@@ -38,6 +38,33 @@ Run `uv run --with maturin maturin develop` again after you change Rust.
 
 `just build` is the same recipe as `just setup`.
 
+Two places to change when a guard's behaviour changes: the Rust function in
+`src/`, and the wrapper in `llm_guardrails/`, which should stay a conversion to
+a Pydantic model. `api/main.py` should keep calling `GuardrailsPipeline` rather
+than growing its own checks.
+
+```bash
+uv sync --locked --all-extras
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy llm_guardrails
+uv run pytest
+cargo fmt --check
+cargo fmt --manifest-path fuzz/Cargo.toml --check
+cargo clippy --all-targets -- -D warnings
+cargo clippy --all-targets --no-default-features -- -D warnings
+cargo test --no-default-features
+python3 scripts/release_subject.py --self-test
+python3 scripts/release_publish.py --self-test
+```
+
+`uv sync --locked --all-extras` builds the extension and installs the `api`
+extra. pytest needs that build because the wrappers import `llm_guardrails._core`.
+`cargo test --no-default-features` runs the Rust tests without Python.
+`cargo test` also builds the PyO3 bindings. The `python` feature is on by default.
+pytest covers the wrappers, `GuardrailsPipeline`, and the demo routes (`tests/`).
+`cargo test` covers the regex helpers in `src/`.
+
 ## Tests
 
 ```bash
@@ -68,8 +95,29 @@ just fmt
 
 `just fmt` writes formatting with `uv run ruff format .` and `cargo fmt`.
 
-`just ci` runs setup, lint, tests, `scripts/test_guardrails.py`, and the
-release self-tests that GitHub Actions runs.
+`just ci` runs setup, lint, pytest, `cargo test --no-default-features`,
+`cargo test`, the two release self-tests, and `python3 scripts/test_guardrails.py`.
+`just ci` does not run mypy. GitHub CI also runs `uv run mypy llm_guardrails`.
+
+CI runs on pull requests and on pushes to `main`. It runs ruff, mypy on
+`llm_guardrails/`, and pytest on Python 3.11 and 3.14. One abi3 wheel is
+imported on 3.11 and 3.14. Rust checks are `cargo fmt`, `cargo clippy -D warnings`
+with and without default features, `cargo test`, and `cargo test --no-default-features`.
+`fuzz/` builds on nightly with cargo-fuzz. `rust-toolchain.toml` stays on stable.
+Pull requests do not run the fuzzers. The `Fuzz` workflow runs each target for
+30 seconds on a nightly schedule, on pushes to `main`, and from `workflow_dispatch`.
+`Security` runs cargo-deny and pip-audit. `CodeQL` analyses Python and Rust with
+`build-mode: none`. Python 3.14 scores `evals/v1` and uploads `eval-report.json`.
+Precision and recall fail that step if they fall more than `0.0001` below
+`evals/v1/baseline.json`. Sync and async p50 and p99 are in the job summary and
+are not a gate. `Docs` builds the static site on pull requests and on pushes to
+`main`. `Scorecard` runs on `main` and on a weekly schedule. CI rejects
+known-vulnerable and yanked Rust crates (`deny.toml`) and known-vulnerable Python
+dependencies (`pip-audit`).
+
+`fuzz/` has one libFuzzer target per guard: `pii`, `pii_restore`, `injection`,
+`bias`, and `output_validation`. Stream checks stay in
+`GuardrailsPipeline.stream_output` and have no Rust fuzz target.
 
 Optional, the same ruff and cargo checks on commit:
 

@@ -2,7 +2,7 @@
 
 Ferroguard is a library of heuristics. Use it as one check in your own system.
 
-- The default install does not call a model. The optional `ml` extra runs one local ONNX classifier and does not call a remote model. Neither result decides that a prompt or a reply is safe.
+- The default install does not call a model. The optional `ml` extra runs two local ONNX stages: the injection classifier and the DistilBERT person-name stage. Neither result decides that a prompt or a reply is safe. `guard_action` is a separate allow or deny for one tool or MCP call. A missing policy denies the call.
 - It does not claim GDPR compliance, SOC 2 coverage, or a benchmark score.
 - PII detection is regex and context rules. It misses text outside those rules and it can redact text you did not expect.
 - Injection detection is a score over known patterns. Novel wording can score under `0.5` and still be unwanted.
@@ -21,7 +21,7 @@ Ferroguard is a library of heuristics. Use it as one check in your own system.
 | `POST` | `/guard/full` | Input guards, then a stub or a caller-supplied response, then output guards |
 | `POST` | `/guard/context` | Scan up to 64 documents, tool results, or MCP payloads. Each `text` is at most 8000 characters. |
 
-`text` is limited to 8000 characters (`422` above that). A body over 32768 bytes is `413`. `/guard/input` does not return the placeholder map. The map stays in that process for 15 minutes, or it is not stored when it is empty. The id is single-use: a second `/guard/output` is `404`. The store is not shared across workers and it is lost on restart. `/guard/full` does not store a map.
+`text` is limited to 8000 characters (`422` above that). A body over 32768 bytes is `413`, and the message names that limit. An unknown field is `422`. `/guard/input` does not return the placeholder map. A non-empty map that fits stays in that process for 15 minutes, under `pii_mapping_id`. The store holds at most 1024 maps, 262144 UTF-8 bytes in total, and 65536 bytes for one map. A map that does not fit is `503`, and that call stores nothing. An empty map is not stored, and `pii_mapping_id` is null. The id is single-use: a second `/guard/output` is `404`, the same as an unknown or expired id. `/guard/output` rejects a client-supplied `pii_mapping`. Raw PII is not in the input response. The store is not shared across workers and it is lost on restart. `/guard/full` does not store a map: restore happens inside that request, and its `pii_mapping_id` is null. A blocked prompt comes back with `"blocked": true`. `/guard/full` then has no output section.
 
 `GuardrailsPipeline` in Python still returns `pii_mapping` to the caller. Only the HTTP demo hides it.
 
