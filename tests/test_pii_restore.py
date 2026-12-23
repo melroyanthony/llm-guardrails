@@ -36,6 +36,17 @@ def test_restore_skips_urls_markdown_and_html_attributes() -> None:
         "javascript:alert('<<EMAIL_1>>')",
         "/search?q=<<EMAIL_1>>",
         "/redirect?to=<<EMAIL_1>>",
+        "https://example.com/<<EMAIL_1>>/<<EMAIL_2>>",
+        "https://example.com/?a=<<EMAIL_1>>&b=<<EMAIL_2>>",
+        "example.com/search?a=<<EMAIL_1>>&b=<<EMAIL_2>>",
+        "/redirect?a=<<EMAIL_1>>&b=<<EMAIL_2>>",
+        "//example.com/?a=<<EMAIL_1>>&b=<<EMAIL_2>>",
+        "javascript:f('<<EMAIL_1>>','<<EMAIL_2>>')",
+        '"example.com/<<EMAIL_1>>"',
+        "'//example.com/<<EMAIL_1>>'",
+        "(/search?q=<<EMAIL_1>>)",
+        r"[x](a\) <<EMAIL_1>>)",
+        "[ref]: contact?email=<<EMAIL_1>>",
     ]
     for text in blocked:
         assert PIIRedactor.restore(text, MAPPING) == text
@@ -50,6 +61,8 @@ def test_restore_fills_plain_prose_placeholders() -> None:
     )
     assert simulated == "[Simulated LLM response to]: Email alice@example.com please."
     assert PIIRedactor.restore("email=<<EMAIL_1>>", MAPPING) == "email=alice@example.com"
+    restored_escaped = PIIRedactor.restore(r"[x](a\\) <<EMAIL_1>>", MAPPING)
+    assert restored_escaped == r"[x](a\\) alice@example.com"
 
 
 def test_restore_scales_with_thousands_of_placeholders() -> None:

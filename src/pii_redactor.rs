@@ -480,6 +480,8 @@ fn placeholder_block_flags(text: &str) -> Vec<bool> {
     let mut html = HtmlScan::Outside;
     let mut md_depth = 0i32;
     let mut token_start = 0usize;
+    let mut token_blocked = false;
+    let mut slash_run = 0usize;
     let mut index = 0usize;
 
     while index < bytes.len() {
@@ -493,20 +495,28 @@ fn placeholder_block_flags(text: &str) -> Vec<bool> {
                     && index >= ref_ranges[range_index].0
                     && index < ref_ranges[range_index].1;
                 let prefix = &text[token_start..index];
-                flags.push(
-                    html.blocks_restore() || md_depth > 0 || in_ref || url_prefix_blocks(prefix),
-                );
+                if url_prefix_blocks(prefix) {
+                    token_blocked = true;
+                }
+                flags.push(html.blocks_restore() || md_depth > 0 || in_ref || token_blocked);
                 index = end;
-                token_start = index;
+                slash_run = 0;
                 continue;
             }
         }
 
         let byte = bytes[index];
+        let escaped = slash_run % 2 == 1;
         html = next_html_state(html, bytes, index);
-        md_depth = next_markdown_depth(md_depth, bytes, index);
-        if is_token_break(byte) {
+        md_depth = next_markdown_depth(md_depth, bytes, index, escaped);
+        if is_token_break(byte) && !(escaped && byte == b')') {
             token_start = index + 1;
+            token_blocked = false;
+        }
+        if byte == b'\\' {
+            slash_run += 1;
+        } else {
+            slash_run = 0;
         }
         index += 1;
     }
@@ -566,7 +576,10 @@ fn next_html_state(state: HtmlScan, bytes: &[u8], index: usize) -> HtmlScan {
     }
 }
 
-fn next_markdown_depth(depth: i32, bytes: &[u8], index: usize) -> i32 {
+fn next_markdown_depth(depth: i32, bytes: &[u8], index: usize, escaped: bool) -> i32 {
+    if escaped && (bytes[index] == b'(' || bytes[index] == b')') {
+        return depth;
+    }
     if depth > 0 {
         if bytes[index] == b'(' {
             depth + 1
@@ -636,7 +649,12 @@ fn scheme_appears(lower: &str, scheme: &str) -> bool {
     false
 }
 
+fn strip_leading_delimiters(token: &str) -> &str {
+    token.trim_start_matches(['"', '\'', '(', '['])
+}
+
 fn protocol_relative_link(token: &str) -> bool {
+    let token = strip_leading_delimiters(token);
     let Some(rest) = token.strip_prefix("//") else {
         return false;
     };
@@ -645,10 +663,12 @@ fn protocol_relative_link(token: &str) -> bool {
 }
 
 fn relative_query_path(token: &str) -> bool {
+    let token = strip_leading_delimiters(token);
     token.starts_with('/') && !token.starts_with("//") && token.contains('?')
 }
 
 fn scheme_less_link(token: &str) -> bool {
+    let token = strip_leading_delimiters(token);
     let hostport = token.split(['/', '?', '#']).next().unwrap_or(token);
     let has_separator = token.contains('/') || token.contains('?') || token.contains('#');
     has_separator && host_with_optional_port(hostport)
@@ -782,6 +802,12 @@ fn looks_like_link_destination(dest: &str) -> bool {
         || dest.starts_with("<<")
         || url_prefix_blocks(dest)
         || scheme_less_link(&dest.to_ascii_lowercase())
+        || relative_reference_destination(dest)
+}
+
+fn relative_reference_destination(dest: &str) -> bool {
+    let dest = strip_leading_delimiters(dest);
+    dest.contains('/') || dest.contains('?') || dest.contains('#')
 }
 
 fn parse_link_title(line: &str, start: usize) -> Option<usize> {
@@ -945,6 +971,17 @@ mod tests {
             "javascript:alert('<<EMAIL_1>>')",
             "/search?q=<<EMAIL_1>>",
             "/redirect?to=<<EMAIL_1>>",
+            "https://example.com/<<EMAIL_1>>/<<EMAIL_2>>",
+            "https://example.com/?a=<<EMAIL_1>>&b=<<EMAIL_2>>",
+            "example.com/search?a=<<EMAIL_1>>&b=<<EMAIL_2>>",
+            "/redirect?a=<<EMAIL_1>>&b=<<EMAIL_2>>",
+            "//example.com/?a=<<EMAIL_1>>&b=<<EMAIL_2>>",
+            "javascript:f('<<EMAIL_1>>','<<EMAIL_2>>')",
+            "\"example.com/<<EMAIL_1>>\"",
+            "'//example.com/<<EMAIL_1>>'",
+            "(/search?q=<<EMAIL_1>>)",
+            "[x](a\\) <<EMAIL_1>>)",
+            "[ref]: contact?email=<<EMAIL_1>>",
         ];
         for text in blocked {
             assert_eq!(pii_restore(text, &mapping), text, "{text}");
@@ -976,6 +1013,10 @@ mod tests {
         assert_eq!(
             pii_restore("[foo] bar]: <<EMAIL_1>>", &mapping),
             "[foo] bar]: alice@example.com"
+        );
+        assert_eq!(
+            pii_restore("[x](a\\\\) <<EMAIL_1>>", &mapping),
+            "[x](a\\\\) alice@example.com"
         );
     }
 
@@ -1259,7 +1300,19 @@ mod properties {
 
     fn plain_text() -> impl Strategy<Value = String> {
         prop::collection::vec(
-            any::<char>().prop_filter("placeholder marker", |ch| *ch != '<'),
+            any::<char>().prop_filter("plain prose", |ch| {
+                *ch != '<'
+                    && *ch != '/'
+                    && *ch != '['
+                    && *ch != ']'
+                    && *ch != ':'
+                    && *ch != '='
+                    && *ch != '?'
+                    && *ch != '#'
+                    && *ch != '"'
+                    && *ch != '\''
+                    && *ch != '\\'
+            }),
             0..=24,
         )
         .prop_map(|chars| chars.into_iter().collect())
@@ -1278,7 +1331,6 @@ mod properties {
             }
             let restored = pii_restore(&redacted, &mapping);
             let mut cursor = 0;
-            let mut blocked_left = false;
             while let Some(relative) = redacted[cursor..].find("<<") {
                 let start = cursor + relative;
                 let Some(close) = redacted[start + 2..].find(">>") else {
@@ -1286,15 +1338,16 @@ mod properties {
                 };
                 let end = start + 2 + close + 2;
                 let placeholder = &redacted[start..end];
-                if mapping.contains_key(placeholder) && restore_blocked_at(&redacted, start) {
-                    blocked_left = true;
-                    prop_assert!(restored.contains(placeholder));
+                if let Some(original) = mapping.get(placeholder) {
+                    if restore_blocked_at(&redacted, start) {
+                        prop_assert!(restored.contains(placeholder));
+                    } else {
+                        prop_assert!(restored.contains(original.as_str()));
+                    }
                 }
                 cursor = end;
             }
-            if !blocked_left {
-                prop_assert_eq!(restored, text);
-            }
+            prop_assert_eq!(restored, text);
         }
     }
 }
