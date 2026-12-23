@@ -41,6 +41,8 @@ def _assert_clean(events: list, expected: str) -> None:
     for event in events:
         seen += event.chunk
         blob = event.chunk + event.text
+        for result in event.results:
+            blob += result.text
         for needle in _needles():
             assert needle not in blob
         assert event.text == seen or event.chunk == ""
@@ -285,6 +287,10 @@ def test_private_key_hold_cap_redacts_without_leaking() -> None:
     assert "A" * 32 not in blob
     assert "<<OUTPUT_PRIVATE_KEY_1>>" in events[-1].text
     assert len(events[-1].text) < MAX_PRIVATE_KEY_HOLD
+    for event in events:
+        for result in event.results:
+            assert "BEGIN PRIVATE KEY" not in result.text
+            assert "A" * 32 not in result.text
 
 
 def test_unclosed_private_key_hold_scales_linearly() -> None:
@@ -304,9 +310,62 @@ def test_unclosed_private_key_hold_scales_linearly() -> None:
         assert len(prefix + body) < MAX_PRIVATE_KEY_HOLD
         return duration
 
-    small = elapsed(1000)
-    large = elapsed(4000)
-    assert large < max(small * 8, 0.5)
+    small = elapsed(4000)
+    large = elapsed(32000)
+    assert large < small * 16
+
+
+def test_tenth_secret_and_email_release_together_without_leaking() -> None:
+    keys = _aws_keys(10)
+    email = "bob@example.com"
+    text = " ".join(keys) + " " + email + " end"
+    pipeline = GuardrailsPipeline(redact_output=True)
+    events = list(pipeline.stream_output([text]))
+    expected = _expected(text)
+    assert "<<OUTPUT_AWS_KEY_10>>" in expected
+    assert events[-1].text == expected
+    blob = ""
+    for event in events:
+        blob += event.chunk + event.text
+        for result in event.results:
+            blob += result.text
+    assert email not in blob
+    for key in keys:
+        assert key not in blob
+
+
+def test_single_chunk_begin_holds_a_long_private_key_body() -> None:
+    chunk = "-----BEGIN PRIVATE KEY-----\n" + ("A" * 120)
+    pipeline = GuardrailsPipeline(redact_output=True)
+    events = list(pipeline.stream_output([chunk, "\n-----END PRIVATE KEY-----"]))
+    blob = "".join(event.chunk + event.text for event in events)
+    assert "BEGIN PRIVATE KEY" not in blob
+    assert "A" * 32 not in blob
+    assert events[-1].text == _expected(chunk + "\n-----END PRIVATE KEY-----")
+
+
+def test_single_chunk_end_releases_following_text() -> None:
+    start = "-----BEGIN PRIVATE KEY-----\n" + ("B" * 40) + "\n"
+    end = "-----END PRIVATE KEY-----\n" + ("C" * 120)
+    pipeline = GuardrailsPipeline(redact_output=True)
+    events = list(pipeline.stream_output([start, end, " tail"]))
+    assert events[-1].text == _expected(start + end + " tail")
+    assert "tail" in events[-1].text
+    assert "BEGIN PRIVATE KEY" not in events[-1].text
+
+
+def test_single_chunk_closed_private_key_keeps_trailing_text() -> None:
+    text = (
+        "-----BEGIN PRIVATE KEY-----\n"
+        + ("D" * 40)
+        + "\n-----END PRIVATE KEY-----\n"
+        + "visible tail"
+    )
+    pipeline = GuardrailsPipeline(redact_output=True)
+    events = list(pipeline.stream_output([text]))
+    assert events[-1].text == _expected(text)
+    assert "visible tail" in events[-1].text
+    assert "BEGIN PRIVATE KEY" not in events[-1].text
 
 
 def test_redact_output_false_keeps_detect_chunks() -> None:

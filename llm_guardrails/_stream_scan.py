@@ -291,7 +291,8 @@ class StreamRedactor:
             return self._swallow_private(chunk, hold=hold)
         self.parts.append(chunk)
         self.length += len(chunk)
-        self._note_private_key()
+        self._compact()
+        self._note_private_key(chunk)
         released = self._release(hold=hold, final=False, chunk=chunk)
         return released + self._cap_private_key()
 
@@ -306,11 +307,18 @@ class StreamRedactor:
         return capped + self._release(hold=0, final=True)
 
     def preview(self) -> str:
-        """Return redacted text for the raw reply seen so far."""
-        held = self.length - self.released
-        if held <= _REDACT_LOOKBEHIND:
-            return self.emitted + self._slice(self.released, self.length)
-        return self.emitted + self._tail(_REDACT_LOOKBEHIND)
+        """Return redacted text for guards, without raw held secrets or PII."""
+        if self.private_from is not None or self.private_swallow:
+            return self.emitted
+        if self.released >= self.length:
+            return self.emitted
+        pending = self._redact_range(
+            self.released,
+            self.length,
+            dict(self.secret_counts),
+            dict(self.pii_counts),
+        )
+        return self.emitted + pending
 
     def _release(self, *, hold: int, final: bool, chunk: str = "") -> str:
         cut = self.length if final else self._safe_cut(hold, chunk)
@@ -362,14 +370,27 @@ class StreamRedactor:
             return ""
         return self.feed(after, hold=hold)
 
-    def _note_private_key(self) -> None:
-        recent = self._tail(80)
-        if self.private_from is None:
-            match = _PRIVATE_BEGIN.search(recent)
-            if match:
-                self.private_from = self.length - len(recent) + match.start()
-        elif _PRIVATE_END.search(recent):
+    def _note_private_key(self, chunk: str) -> None:
+        recent = self._tail(max(80, len(chunk) + 80))
+        base = self.length - len(recent)
+        search_from = 0
+        if self.private_from is not None:
+            end = _PRIVATE_END.search(recent)
+            if end is None:
+                return
             self.private_from = None
+            search_from = end.end()
+        open_at: int | None = None
+        while True:
+            begin = _PRIVATE_BEGIN.search(recent, search_from)
+            if begin is None:
+                break
+            end = _PRIVATE_END.search(recent, begin.end())
+            if end is None:
+                open_at = base + begin.start()
+                break
+            search_from = end.end()
+        self.private_from = open_at
 
     def _safe_cut(self, hold: int, chunk: str) -> int:
         if self.private_from is not None:
@@ -377,7 +398,7 @@ class StreamRedactor:
             cut = max(cut, self.released)
             limit = max(self.released, self.length - hold)
             return min(cut, limit, self.length)
-        held_tail = self._slice(max(self.released, self.length - 48), self.length)
+        held_tail = self._tail(48)
         if self.hold_from is not None and _open_continues(held_tail, chunk):
             cut = self.hold_from
         else:
@@ -387,6 +408,9 @@ class StreamRedactor:
             if self.hold_from is not None and self.length - self.hold_from > _REDACT_LOOKBEHIND:
                 window_start = max(self.hold_from, self.length - _REDACT_LOOKBEHIND - len(chunk))
             window = self._slice(window_start, self.length)
+            if self.length - window_start > _REDACT_LOOKBEHIND + len(chunk) + 80:
+                window = self._tail(_REDACT_LOOKBEHIND + len(chunk) + 80)
+                window_start = self.length - len(window)
             relative = unstable_redact_start(window, self.allow, self.deny, self.stage)
             cut = window_start + relative
             if self.hold_from is not None and cut > self.hold_from and relative == 0:
@@ -395,6 +419,10 @@ class StreamRedactor:
         cut = max(cut, self.released)
         limit = max(self.released, self.length - hold)
         return min(cut, limit, self.length)
+
+    def _compact(self) -> None:
+        if len(self.parts) > 32:
+            self.parts = ["".join(self.parts)]
 
     def _slice(self, start: int, end: int) -> str:
         if start >= end:
@@ -465,20 +493,33 @@ class StreamRedactor:
             (span_start - start, span_end - start, label)
             for span_start, span_end, label in secret_spans
         ]
+        prior_counts = dict(secret_counts)
         secret_release = _apply_spans(release, local_secrets, secret_counts)
         scan_secret_spans = [
             (span_start, span_end, label)
             for span_start, span_end, label, _matched in scan_secrets(scan)
         ]
-        scan_counts: dict[str, int] = {}
-        secret_scan = _apply_spans(scan, scan_secret_spans, scan_counts)
+        lookbehind = [span for span in scan_secret_spans if span[1] + window_start <= start]
+        lookbehind_counts: dict[str, int] = {}
+        for _start, _end, label in lookbehind:
+            lookbehind_counts[label] = lookbehind_counts.get(label, 0) + 1
+        scan_numbers: dict[str, int] = {
+            label: prior_counts.get(label, 0) - lookbehind_counts.get(label, 0)
+            for label in {span[2] for span in scan_secret_spans}
+        }
+        numbered_scan: list[tuple[int, int, str]] = []
         shift = 0
-        seen: dict[str, int] = {}
         for span_start, span_end, label in scan_secret_spans:
-            seen[label] = seen.get(label, 0) + 1
+            scan_numbers[label] = scan_numbers.get(label, 0) + 1
+            placeholder = f"<<OUTPUT_{label}_{scan_numbers[label]}>>"
+            numbered_scan.append((span_start, span_end, placeholder))
             if span_end + window_start <= start:
-                placeholder = f"<<OUTPUT_{label}_{seen[label]}>>"
                 shift += len(placeholder) - (span_end - span_start)
+        secret_scan = scan
+        for span_start, span_end, placeholder in sorted(
+            numbered_scan, key=lambda item: item[0], reverse=True
+        ):
+            secret_scan = secret_scan[:span_start] + placeholder + secret_scan[span_end:]
         release_start = (start - window_start) + shift
         release_end = release_start + len(secret_release)
         pii_spans: list[tuple[int, int, str]] = []

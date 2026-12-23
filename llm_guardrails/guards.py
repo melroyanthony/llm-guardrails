@@ -305,10 +305,8 @@ class OutputRedactGuard(Guard):
 
     def check(self, text: str, *, context: GuardContext) -> GuardResult:
         """Redact leaked PII and secrets. The input placeholder map is unchanged."""
-        if (
-            context.stream_window is not None
-            and not context.stream_complete
-            and context.stream_scan is not None
+        if context.stream_scan is not None and (
+            context.stream_window is not None or context.stream_complete
         ):
             return GuardResult(
                 name=self.name,

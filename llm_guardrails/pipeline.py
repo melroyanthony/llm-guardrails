@@ -534,7 +534,7 @@ class _OutputStream:
         piece = self.redactor.feed(chunk, hold=hold)
         self.memory.redacted_text = self.redactor.preview()
         shown = self.redactor.emitted
-        event = self._check(piece, shown, received, window)
+        event = self._check(piece, shown, self.memory.redacted_text, window)
         if event.blocked:
             self.last = event
             return event
@@ -548,22 +548,27 @@ class _OutputStream:
         if self.mode == "detect" and self.last is not None and self.last.blocked:
             return None
         self.memory.redacted_text = self.redactor.preview()
-        event = self._check("", self.redactor.emitted, received, received, complete=True)
-        if event.blocked:
-            self.last = event
-            return event
+        probe = self._check(
+            "",
+            self.redactor.preview(),
+            self.redactor.preview(),
+            received,
+            complete=True,
+        )
+        if probe.blocked:
+            self.last = probe
+            return probe
         piece = self.redactor.finish()
         self.memory.redacted_text = self.redactor.emitted
-        released = OutputStreamEvent(
-            chunk=piece if self.mode == "holdback" or piece else "",
-            text=self.redactor.emitted,
-            blocked=False,
-            results=event.results,
+        event = self._check(
+            piece if self.mode == "holdback" or piece else "",
+            self.redactor.emitted,
+            self.redactor.emitted,
+            received,
+            complete=True,
         )
-        if self.mode == "detect" and not piece:
-            released = event
-        self.last = released
-        return released
+        self.last = event
+        return event
 
     def _check(
         self,
