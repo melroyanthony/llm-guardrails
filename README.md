@@ -55,7 +55,7 @@ The sanitised text is `My email is <<EMAIL_1>>. Summarise this report.`
 
 The default pipeline leaves both ONNX stages off. `stream_output` checks a tail window of the reply so far and stops when a guard blocks.
 
-Regex injection scoring misses most blind attacks. On the blind set it catches encoding tricks and misses override, reveal, persona, authority, and indirect attacks.
+Regex injection scoring misses most blind attacks. On blind2 it catches encoding tricks and misses override, reveal, persona, authority, and indirect attacks.
 
 ## 📊 Eval Snapshot
 
@@ -75,12 +75,7 @@ Full tables, blind2, and the authoring notes are on the [eval guide](https://mel
 
 ## 🧩 How the pieces fit
 
-```mermaid
-flowchart LR
-    API[api.main] --> PIPE[GuardrailsPipeline]
-    PIPE --> WRAP[Python guards]
-    WRAP --> RUST[llm_guardrails._core]
-```
+The FastAPI demo calls `GuardrailsPipeline`, the Python guards call `llm_guardrails._core`, and the rendered diagrams are on the [guards guide](https://melroyanthony.github.io/llm-guardrails/guides/guards/).
 
 ## 📚 Documentation
 
