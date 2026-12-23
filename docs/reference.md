@@ -19,13 +19,13 @@ The public import is `llm_guardrails`. These are the entry points. Behaviour tha
 
 `guard_context(items, threshold=0.5)` scores each `document`, `tool`, or `mcp` item with the injection detector. `guard_context_async` matches it. An unknown source, an empty text, an unknown key, or a threshold outside 0 to 1 is rejected before any score is returned.
 
-`GuardContext` is the object a `Guard.check` receives. Its `injection_threshold` is a strict float from 0 to 1, so a bool, NaN, or an out-of-range value is a validation error.
+`GuardContext` is the object a `Guard.check` receives. Its `injection_threshold` is a strict float from 0 to 1, so a bool, NaN, or an out-of-range value is a validation error. `pii_mapping` stays on that context across turns, so a later turn reuses the placeholder already stored for the same value. A new context starts with an empty map.
 
 ## Detectors
 
 | Class | Call |
 | --- | --- |
-| `PIIRedactor` | `redact` returns `(text, mapping)`. `restore` puts the originals back in prose, and leaves placeholders inside URLs, scheme-less links, Markdown links or images, and HTML attributes |
+| `PIIRedactor` | `redact` returns `(text, mapping)`. The same value reuses one placeholder. `restore` puts the originals back in prose, and leaves placeholders inside URLs, scheme-less links, Markdown links or images, and HTML attributes |
 | `InjectionDetector` | `score`, `detect`, and `analyse`. A per-call `threshold` uses the same 0 to 1 check. `use_ml=True` adds the optional ONNX stage; `model_path` or `FERROGUARD_INJECTION_MODEL` is the local weight directory |
 | `BiasScorer` | `score` returns a score and flags |
 | `OutputValidator` | `validate(text, rules)` checks max length, a top-level JSON `type` and `required`, and keywords |

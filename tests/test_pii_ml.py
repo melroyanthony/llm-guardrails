@@ -265,7 +265,7 @@ def test_multibyte_regex_only_round_trip(prefix: str):
     assert redactor.restore(redacted, mapping) == text
 
 
-def test_repeated_names_get_separate_placeholders(monkeypatch):
+def test_repeated_names_reuse_one_placeholder(monkeypatch):
     text = "Jane Doe met Jane Doe."
     first = text.index("Jane Doe")
     second = text.index("Jane Doe", first + 1)
@@ -274,8 +274,8 @@ def test_repeated_names_get_separate_placeholders(monkeypatch):
         [(first, first + 8, "Jane Doe"), (second, second + 8, "Jane Doe")],
     )
     redacted, mapping = redactor.redact(text)
-    assert redacted == "<<NAME_1>> met <<NAME_2>>."
-    assert mapping == {"<<NAME_1>>": "Jane Doe", "<<NAME_2>>": "Jane Doe"}
+    assert redacted == "<<NAME_1>> met <<NAME_1>>."
+    assert mapping == {"<<NAME_1>>": "Jane Doe"}
     assert redactor.restore(redacted, mapping) == text
 
 

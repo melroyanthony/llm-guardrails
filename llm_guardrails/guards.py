@@ -184,9 +184,12 @@ class PiiGuard(Guard):
         )
 
     def check(self, text: str, *, context: GuardContext) -> GuardResult:
-        """Redact ``text`` and store the placeholder map on ``context``."""
-        sanitised, mapping = self._redactor.redact(text)
-        context.pii_mapping.clear()
+        """Redact ``text`` and store the placeholder map on ``context``.
+
+        Placeholders stay stable for the life of ``context``. A later turn
+        reuses the token already stored for the same value.
+        """
+        sanitised, mapping = self._redactor._redact(text, context.pii_mapping)
         context.pii_mapping.update(mapping)
         return GuardResult(
             name=self.name,
