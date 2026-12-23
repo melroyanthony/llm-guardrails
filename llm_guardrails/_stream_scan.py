@@ -155,6 +155,7 @@ def window_validation(memory: StreamMemory, rules: ValidationRules | None) -> Va
 # Lookbehind covers NAME and DATE_OF_BIRTH context. Right context is 24 chars.
 _REDACT_LOOKBEHIND = 80
 _REDACT_RIGHT_CONTEXT = 24
+MAX_PRIVATE_KEY_HOLD = 65_536
 
 # A suffix that can still grow into a match, or still change a word boundary.
 _OPEN_SUFFIXES = (
@@ -279,19 +280,30 @@ class StreamRedactor:
         self.emitted = ""
         self.hold_from: int | None = None
         self.private_from: int | None = None
+        self.private_swallow = False
+        self.swallow_buf = ""
         self.secret_counts: dict[str, int] = {}
         self.pii_counts: dict[str, int] = {}
 
     def feed(self, chunk: str, *, hold: int = 0) -> str:
         """Append ``chunk`` and return the newly releasable redacted text."""
+        if self.private_swallow:
+            return self._swallow_private(chunk, hold=hold)
         self.parts.append(chunk)
         self.length += len(chunk)
         self._note_private_key()
-        return self._release(hold=hold, final=False, chunk=chunk)
+        released = self._release(hold=hold, final=False, chunk=chunk)
+        return released + self._cap_private_key()
 
     def finish(self) -> str:
         """Redact and release the held tail."""
-        return self._release(hold=0, final=True)
+        if self.private_swallow:
+            self.swallow_buf = ""
+            return ""
+        capped = self._cap_private_key()
+        if self.private_swallow:
+            return capped
+        return capped + self._release(hold=0, final=True)
 
     def preview(self) -> str:
         """Return redacted text for the raw reply seen so far."""
@@ -311,6 +323,44 @@ class StreamRedactor:
             self.hold_from = None
         self._trim()
         return piece
+
+    def _cap_private_key(self) -> str:
+        """Replace an unclosed private key that exceeds the hold cap."""
+        if self.private_from is None:
+            return ""
+        if self.length - self.private_from <= MAX_PRIVATE_KEY_HOLD:
+            return ""
+        prefix = ""
+        if self.released < self.private_from:
+            prefix = self._redact_range(
+                self.released, self.private_from, self.secret_counts, self.pii_counts
+            )
+        self.secret_counts["PRIVATE_KEY"] = self.secret_counts.get("PRIVATE_KEY", 0) + 1
+        placeholder = f"<<OUTPUT_PRIVATE_KEY_{self.secret_counts['PRIVATE_KEY']}>>"
+        piece = prefix + placeholder
+        self.emitted += piece
+        self.parts = []
+        self.base = self.length
+        self.released = self.length
+        self.private_from = None
+        self.hold_from = None
+        self.private_swallow = True
+        self.swallow_buf = ""
+        return piece
+
+    def _swallow_private(self, chunk: str, *, hold: int) -> str:
+        """Drop unclosed key bytes after the cap, and resume after an END marker."""
+        self.swallow_buf += chunk
+        match = _PRIVATE_END.search(self.swallow_buf)
+        if match is None:
+            self.swallow_buf = self.swallow_buf[-64:]
+            return ""
+        after = self.swallow_buf[match.end() :]
+        self.swallow_buf = ""
+        self.private_swallow = False
+        if not after:
+            return ""
+        return self.feed(after, hold=hold)
 
     def _note_private_key(self) -> None:
         recent = self._tail(80)
