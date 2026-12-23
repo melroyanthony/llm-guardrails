@@ -46,8 +46,9 @@ class MappingStore:
         self.max_bytes = max_bytes
         self.max_entry_bytes = max_entry_bytes
         self.max_per_key = max_per_key
-        self._items: dict[str, tuple[float, dict[str, str], int, str]] = {}
+        self._items: dict[str, tuple[float, dict[str, str], int, str, int]] = {}
         self._bytes = 0
+        self._seq = 0
         self._lock = threading.Lock()
 
     def put(self, mapping: dict[str, str], ttl_seconds: float, caller: str = "local") -> str | None:
@@ -62,10 +63,13 @@ class MappingStore:
         now = time.monotonic()
         with self._lock:
             self._drop_expired(now, ttl_seconds)
-            self._evict_caller_to_fit(caller, size)
-            if not self._fits(caller, size):
+            planned = self._plan_evictions(caller, size)
+            if planned is None:
                 return None
-            self._items[token] = (now, stored, size, caller)
+            for key in planned:
+                self._drop(key)
+            self._seq += 1
+            self._items[token] = (now, stored, size, caller, self._seq)
             self._bytes += size
         return token
 
@@ -99,7 +103,7 @@ class MappingStore:
 
     def _drop_expired(self, now: float, ttl_seconds: float) -> None:
         expired = [
-            key for key, (created, _, _, _) in self._items.items() if now - created > ttl_seconds
+            key for key, (created, _, _, _, _) in self._items.items() if now - created > ttl_seconds
         ]
         for key in expired:
             self._drop(key)
@@ -107,30 +111,38 @@ class MappingStore:
     def _caller_count(self, caller: str) -> int:
         return sum(1 for item in self._items.values() if item[3] == caller)
 
-    def _fits(self, caller: str, size: int) -> bool:
-        return (
-            self._caller_count(caller) < self.max_per_key
-            and len(self._items) < self.max_entries
-            and self._bytes + size <= self.max_bytes
+    def _plan_evictions(self, caller: str, size: int) -> list[str] | None:
+        """Return this caller's keys to drop, or None if the map still cannot fit."""
+        caller_count = self._caller_count(caller)
+        entry_count = len(self._items)
+        byte_total = self._bytes
+        if (
+            caller_count < self.max_per_key
+            and entry_count < self.max_entries
+            and byte_total + size <= self.max_bytes
+        ):
+            return []
+        candidates = sorted(
+            (
+                (created, seq, key, item_size)
+                for key, (created, _, item_size, owner, seq) in self._items.items()
+                if owner == caller
+            )
         )
-
-    def _evict_caller_to_fit(self, caller: str, size: int) -> None:
-        while not self._fits(caller, size):
-            if not self._evict_oldest_caller(caller):
-                return
-
-    def _evict_oldest_caller(self, caller: str) -> bool:
-        oldest: tuple[float, str] | None = None
-        for key, (created, _, _, owner) in self._items.items():
-            if owner != caller:
-                continue
-            if oldest is None or created < oldest[0]:
-                oldest = (created, key)
-        if oldest is None:
-            return False
-        self._drop(oldest[1])
-        return True
+        planned: list[str] = []
+        for _, _, key, item_size in candidates:
+            planned.append(key)
+            caller_count -= 1
+            entry_count -= 1
+            byte_total -= item_size
+            if (
+                caller_count < self.max_per_key
+                and entry_count < self.max_entries
+                and byte_total + size <= self.max_bytes
+            ):
+                return planned
+        return None
 
     def _drop(self, key: str) -> None:
-        _, _, size, _ = self._items.pop(key)
+        _, _, size, _, _ = self._items.pop(key)
         self._bytes -= size

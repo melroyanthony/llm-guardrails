@@ -427,6 +427,51 @@ def test_oversized_mapping_does_not_change_the_store():
     assert store.pop(kept, 60) == {"a": "b"}
 
 
+def test_failed_put_does_not_drop_the_callers_live_map():
+    from api.pii_store import MappingStore, mapping_nbytes
+
+    store = MappingStore(max_entries=10, max_bytes=100, max_entry_bytes=80, max_per_key=10)
+    held_b = {"bb": "x" * 68}
+    held_a = {"aa": "x" * 18}
+    incoming = {"cc": "x" * 38}
+    assert mapping_nbytes(held_b) == 70
+    assert mapping_nbytes(held_a) == 20
+    assert mapping_nbytes(incoming) == 40
+    token_b = store.put(held_b, 60, "caller-b")
+    token_a = store.put(held_a, 60, "caller-a")
+    assert token_b is not None and token_a is not None
+    refused = store.put(incoming, 60, "caller-a")
+    assert refused is None
+    assert store.nbytes == 90
+    assert store.pop(token_a, 60) == held_a
+    assert store.pop(token_b, 60) == held_b
+
+
+def test_successful_put_evicts_only_the_minimum_oldest_caller_maps():
+    from api.pii_store import MappingStore, mapping_nbytes
+
+    store = MappingStore(max_entries=10, max_bytes=100, max_entry_bytes=80, max_per_key=10)
+    held_b = {"bb": "x" * 38}
+    oldest_a = {"a1": "x" * 18}
+    newer_a = {"a2": "x" * 18}
+    incoming = {"cc": "x" * 38}
+    assert mapping_nbytes(held_b) == 40
+    assert mapping_nbytes(oldest_a) == 20
+    assert mapping_nbytes(newer_a) == 20
+    assert mapping_nbytes(incoming) == 40
+    token_b = store.put(held_b, 60, "caller-b")
+    token_old = store.put(oldest_a, 60, "caller-a")
+    token_new = store.put(newer_a, 60, "caller-a")
+    stored = store.put(incoming, 60, "caller-a")
+    assert token_b is not None and token_old is not None and token_new is not None
+    assert stored is not None
+    assert store.pop(token_old, 60) is None
+    assert store.pop(token_new, 60) == newer_a
+    assert store.pop(token_b, 60) == held_b
+    assert store.pop(stored, 60) == incoming
+    assert store.nbytes == 0
+
+
 def test_byte_budget_refuses_without_evicting():
     from api.pii_store import MappingStore
 
