@@ -199,6 +199,16 @@ body {
   border: 1px solid var(--fg-line);
 }
 
+.md-typeset .highlight pre > code {
+  border: 0;
+  background: transparent;
+}
+
+.md-typeset p,
+.md-typeset li {
+  max-width: 45rem;
+}
+
 .md-typeset .tabbed-labels > label:hover,
 .md-typeset .tabbed-set > input:checked + label {
   color: var(--fg-ink);
@@ -225,8 +235,6 @@ body {
   display: block;
   width: 100%;
   height: auto;
-  border: 1px solid var(--fg-line);
-  background-color: #f4f6f7;
 }
 
 [data-md-color-scheme="slate"] .md-typeset .mermaid .messageLine0,

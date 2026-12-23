@@ -1,69 +1,76 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="680" viewBox="0 0 1120 680" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1140" height="740" viewBox="0 0 1140 740" role="img" aria-labelledby="title desc">
   <title id="title">Ferroguard pipeline</title>
-  <desc id="desc">GuardrailsPipeline calls PIIRedactor, InjectionDetector, OutputValidator, BiasScorer, and guard_action. guard_context uses InjectionDetector. Optional stages are OnnxNameStage, OnnxInjectionStage, redact_secrets, and observe_guard. Checks run in llm_guardrails._core.</desc>
-  <rect width="1120" height="680" rx="16" fill="#f4f6f7" stroke="#d5dce1" stroke-width="2"/>
+  <desc id="desc">api.main calls GuardrailsPipeline and guard_context. GuardrailsPipeline runs PIIRedactor, InjectionDetector, OutputValidator, BiasScorer, and guard_action, and wraps guard runs with observe_guard. Optional stages are OnnxNameStage and OnnxInjectionStage when use_ml=True, redact_secrets when redact_output=True, and observe_guard when ferroguard[otel] is installed. Checks run in llm_guardrails._core.</desc>
+  <rect width="1140" height="740" rx="16" fill="#f4f6f7" stroke="#d5dce1" stroke-width="2"/>
   <text x="36" y="42" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="22" font-weight="600">Ferroguard pipeline</text>
   <text x="36" y="66" fill="#515c64" font-family="Inter, Liberation Sans, sans-serif" font-size="14">Solid paths run by default. Dashed paths are optional.</text>
 
-  <rect x="36" y="92" width="140" height="42" rx="8" fill="#ffffff" stroke="#245e78" stroke-width="1.5"/>
-  <text x="106" y="119" text-anchor="middle" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="14">api.main</text>
-  <rect x="230" y="92" width="210" height="42" rx="8" fill="#ffffff" stroke="#245e78" stroke-width="1.5"/>
-  <text x="335" y="119" text-anchor="middle" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="14">GuardrailsPipeline</text>
-  <path d="M176 113 H230" fill="none" stroke="#245e78" stroke-width="1.75" marker-end="url(#arrow)"/>
+  <rect x="36" y="96" width="140" height="42" rx="8" fill="#ffffff" stroke="#245e78" stroke-width="1.5"/>
+  <text x="106" y="123" text-anchor="middle" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="14">api.main</text>
+  <rect x="230" y="96" width="210" height="42" rx="8" fill="#ffffff" stroke="#245e78" stroke-width="1.5"/>
+  <text x="335" y="123" text-anchor="middle" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="14">GuardrailsPipeline</text>
+  <rect x="860" y="96" width="170" height="42" rx="8" fill="#ffffff" stroke="#245e78" stroke-width="1.5"/>
+  <text x="945" y="123" text-anchor="middle" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="14">guard_action</text>
+  <path d="M176 117 H230" fill="none" stroke="#245e78" stroke-width="1.75" marker-end="url(#arrow)"/>
+  <path d="M440 117 H860" fill="none" stroke="#245e78" stroke-width="1.75" marker-end="url(#arrow)"/>
 
-  <rect x="36" y="176" width="170" height="42" rx="8" fill="#ffffff" stroke="#245e78" stroke-width="1.5"/>
-  <text x="121" y="203" text-anchor="middle" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="14">guard_context</text>
-  <rect x="860" y="176" width="170" height="42" rx="8" fill="#ffffff" stroke="#245e78" stroke-width="1.5"/>
-  <text x="945" y="203" text-anchor="middle" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="14">guard_action</text>
-  <path d="M335 134 V156 H121 V176" fill="none" stroke="#245e78" stroke-width="1.75" marker-end="url(#arrow)"/>
-  <path d="M440 113 H945 V176" fill="none" stroke="#245e78" stroke-width="1.75" marker-end="url(#arrow)"/>
+  <rect x="195" y="176" width="170" height="42" rx="8" fill="#ffffff" stroke="#245e78" stroke-width="1.5"/>
+  <text x="280" y="203" text-anchor="middle" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="14">guard_context</text>
+  <rect x="700" y="176" width="170" height="42" rx="8" fill="#ffffff" stroke="#782446" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <text x="785" y="203" text-anchor="middle" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="14">observe_guard</text>
+  <path d="M36 117 H8 V197 H195" fill="none" stroke="#245e78" stroke-width="1.75" marker-end="url(#arrow)"/>
+  <path d="M400 138 V164 H785 V176" fill="none" stroke="#782446" stroke-width="1.75" stroke-dasharray="5 4" marker-end="url(#arrowDash)"/>
+  <text x="785" y="236" text-anchor="middle" fill="#782446" font-family="Inter, Liberation Sans, sans-serif" font-size="12">ferroguard[otel]</text>
 
-  <rect x="36" y="268" width="180" height="42" rx="8" fill="#ffffff" stroke="#3d545f" stroke-width="1.5"/>
-  <text x="126" y="295" text-anchor="middle" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="14">PIIRedactor</text>
-  <rect x="246" y="268" width="200" height="42" rx="8" fill="#ffffff" stroke="#3d545f" stroke-width="1.5"/>
-  <text x="346" y="295" text-anchor="middle" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="14">InjectionDetector</text>
-  <rect x="476" y="268" width="190" height="42" rx="8" fill="#ffffff" stroke="#3d545f" stroke-width="1.5"/>
-  <text x="571" y="295" text-anchor="middle" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="14">OutputValidator</text>
-  <rect x="696" y="268" width="160" height="42" rx="8" fill="#ffffff" stroke="#3d545f" stroke-width="1.5"/>
-  <text x="776" y="295" text-anchor="middle" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="14">BiasScorer</text>
+  <rect x="28" y="268" width="140" height="42" rx="8" fill="#ffffff" stroke="#3d545f" stroke-width="1.5"/>
+  <text x="98" y="295" text-anchor="middle" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="14">PIIRedactor</text>
+  <rect x="180" y="268" width="200" height="42" rx="8" fill="#ffffff" stroke="#3d545f" stroke-width="1.5"/>
+  <text x="280" y="295" text-anchor="middle" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="14">InjectionDetector</text>
+  <rect x="460" y="268" width="180" height="42" rx="8" fill="#ffffff" stroke="#3d545f" stroke-width="1.5"/>
+  <text x="550" y="295" text-anchor="middle" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="14">OutputValidator</text>
+  <rect x="680" y="268" width="150" height="42" rx="8" fill="#ffffff" stroke="#3d545f" stroke-width="1.5"/>
+  <text x="755" y="295" text-anchor="middle" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="14">BiasScorer</text>
 
-  <path d="M335 134 V244 H126 V268" fill="none" stroke="#245e78" stroke-width="1.75" marker-end="url(#arrow)"/>
-  <path d="M335 134 V244 H346 V268" fill="none" stroke="#245e78" stroke-width="1.75" marker-end="url(#arrow)"/>
-  <path d="M335 134 V244 H571 V268" fill="none" stroke="#245e78" stroke-width="1.75" marker-end="url(#arrow)"/>
-  <path d="M335 134 V244 H776 V268" fill="none" stroke="#245e78" stroke-width="1.75" marker-end="url(#arrow)"/>
-  <path d="M121 218 V244 H346" fill="none" stroke="#245e78" stroke-width="1.75" marker-end="url(#arrow)"/>
+  <path d="M250 138 V150 H180 V210 H98 V268" fill="none" stroke="#245e78" stroke-width="1.75" marker-end="url(#arrow)"/>
+  <path d="M400 138 V248 H400 V289 H380" fill="none" stroke="#245e78" stroke-width="1.75" marker-end="url(#arrow)"/>
+  <path d="M360 248 H550 V268" fill="none" stroke="#245e78" stroke-width="1.75" marker-end="url(#arrow)"/>
+  <path d="M360 248 H755 V268" fill="none" stroke="#245e78" stroke-width="1.75" marker-end="url(#arrow)"/>
+  <path d="M280 218 V268" fill="none" stroke="#245e78" stroke-width="1.75" marker-end="url(#arrow)"/>
 
-  <rect x="36" y="360" width="180" height="42" rx="8" fill="#ffffff" stroke="#782446" stroke-width="1.5" stroke-dasharray="5 4"/>
-  <text x="126" y="387" text-anchor="middle" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="14">OnnxNameStage</text>
-  <rect x="246" y="360" width="210" height="42" rx="8" fill="#ffffff" stroke="#782446" stroke-width="1.5" stroke-dasharray="5 4"/>
-  <text x="351" y="387" text-anchor="middle" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="14">OnnxInjectionStage</text>
-  <rect x="486" y="360" width="170" height="42" rx="8" fill="#ffffff" stroke="#782446" stroke-width="1.5" stroke-dasharray="5 4"/>
-  <text x="571" y="387" text-anchor="middle" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="14">redact_secrets</text>
-  <rect x="686" y="360" width="170" height="42" rx="8" fill="#ffffff" stroke="#782446" stroke-width="1.5" stroke-dasharray="5 4"/>
-  <text x="771" y="387" text-anchor="middle" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="14">observe_guard</text>
-
-  <path d="M126 310 V360" fill="none" stroke="#782446" stroke-width="1.75" stroke-dasharray="5 4" marker-end="url(#arrowDash)"/>
-  <path d="M346 310 V360" fill="none" stroke="#782446" stroke-width="1.75" stroke-dasharray="5 4" marker-end="url(#arrowDash)"/>
-  <path d="M571 310 V360" fill="none" stroke="#782446" stroke-width="1.75" stroke-dasharray="5 4" marker-end="url(#arrowDash)"/>
-  <path d="M776 310 V360" fill="none" stroke="#782446" stroke-width="1.75" stroke-dasharray="5 4" marker-end="url(#arrowDash)"/>
+  <rect x="28" y="360" width="140" height="42" rx="8" fill="#ffffff" stroke="#782446" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <text x="98" y="387" text-anchor="middle" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="14">OnnxNameStage</text>
+  <rect x="180" y="360" width="200" height="42" rx="8" fill="#ffffff" stroke="#782446" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <text x="280" y="387" text-anchor="middle" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="14">OnnxInjectionStage</text>
+  <rect x="900" y="360" width="170" height="42" rx="8" fill="#ffffff" stroke="#782446" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <text x="985" y="387" text-anchor="middle" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="14">redact_secrets</text>
+  <path d="M98 310 V360" fill="none" stroke="#782446" stroke-width="1.75" stroke-dasharray="5 4" marker-end="url(#arrowDash)"/>
+  <path d="M280 310 V360" fill="none" stroke="#782446" stroke-width="1.75" stroke-dasharray="5 4" marker-end="url(#arrowDash)"/>
+  <path d="M420 138 V148 H1104 V381 H1070" fill="none" stroke="#782446" stroke-width="1.75" stroke-dasharray="5 4" marker-end="url(#arrowDash)"/>
+  <text x="98" y="424" text-anchor="middle" fill="#782446" font-family="Inter, Liberation Sans, sans-serif" font-size="12">use_ml=True</text>
+  <text x="280" y="424" text-anchor="middle" fill="#782446" font-family="Inter, Liberation Sans, sans-serif" font-size="12">use_ml=True</text>
+  <text x="1000" y="424" fill="#782446" font-family="Inter, Liberation Sans, sans-serif" font-size="12">redact_output=True</text>
 
   <rect x="250" y="500" width="560" height="48" rx="8" fill="#ffffff" stroke="#245e78" stroke-width="1.5"/>
   <text x="530" y="530" text-anchor="middle" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="16">llm_guardrails._core</text>
 
-  <path d="M216 289 H230 V470 H530 V500" fill="none" stroke="#245e78" stroke-width="1.75" marker-end="url(#arrow)"/>
-  <path d="M446 289 H466 V470" fill="none" stroke="#245e78" stroke-width="1.75"/>
-  <path d="M666 289 H680 V470" fill="none" stroke="#245e78" stroke-width="1.75"/>
-  <path d="M856 289 H870 V470 H530" fill="none" stroke="#245e78" stroke-width="1.75"/>
-  <path d="M945 218 V470 H810" fill="none" stroke="#245e78" stroke-width="1.75"/>
+  <path d="M28 300 H20 V470" fill="none" stroke="#245e78" stroke-width="1.75"/>
+  <path d="M380 300 H448 V470" fill="none" stroke="#245e78" stroke-width="1.75"/>
+  <path d="M550 310 V470" fill="none" stroke="#245e78" stroke-width="1.75"/>
+  <path d="M755 310 V470" fill="none" stroke="#245e78" stroke-width="1.75"/>
+  <path d="M985 402 V470" fill="none" stroke="#245e78" stroke-width="1.75"/>
+  <path d="M1030 117 H1116 V470" fill="none" stroke="#245e78" stroke-width="1.75"/>
+  <path d="M20 470 H1116" fill="none" stroke="#245e78" stroke-width="1.75"/>
+  <path d="M530 470 V500" fill="none" stroke="#245e78" stroke-width="1.75" marker-end="url(#arrow)"/>
 
-  <text x="36" y="590" fill="#515c64" font-family="Inter, Liberation Sans, sans-serif" font-size="13">Rust modules: pii_redactor, injection_detector, secrets, output_validator, bias_scorer, action_policy.</text>
-  <text x="36" y="614" fill="#515c64" font-family="Inter, Liberation Sans, sans-serif" font-size="13">stream_output checks a tail window and does not restore placeholders.</text>
+  <text x="36" y="580" fill="#515c64" font-family="Inter, Liberation Sans, sans-serif" font-size="13">Rust modules: pii_redactor, injection_detector, secrets, output_validator, bias_scorer, action_policy.</text>
+  <text x="36" y="604" fill="#515c64" font-family="Inter, Liberation Sans, sans-serif" font-size="13">observe_guard wraps each pipeline guard run. stream_output checks a tail window and does not restore placeholders.</text>
+  <text x="36" y="628" fill="#515c64" font-family="Inter, Liberation Sans, sans-serif" font-size="13">redact_secrets runs from output redaction when redact_output=True, then calls llm_guardrails._core.</text>
 
   <defs>
-    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto">
       <path d="M 0 0 L 10 5 L 0 10 z" fill="#245e78"/>
     </marker>
-    <marker id="arrowDash" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <marker id="arrowDash" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto">
       <path d="M 0 0 L 10 5 L 0 10 z" fill="#782446"/>
     </marker>
   </defs>
