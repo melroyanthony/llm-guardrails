@@ -531,13 +531,27 @@ fn hex(byte: u8) -> Option<u8> {
     }
 }
 
+fn normalize_url_text(text: &str) -> String {
+    text.nfkc()
+        .map(|ch| match ch {
+            '\u{3002}' | '\u{ff0e}' | '\u{ff61}' => '.',
+            '\u{ff0f}' | '\u{2044}' | '\u{2215}' => '/',
+            other => other,
+        })
+        .collect()
+}
+
 fn check_url(text: &str, policy: &Value, reasons: &mut Vec<String>) {
-    let lowered = text.to_ascii_lowercase();
+    let normalized = normalize_url_text(text);
+    let lowered = normalized.to_ascii_lowercase();
     if !(lowered.starts_with("http://") || lowered.starts_with("https://")) {
         reasons.push("only http and https URLs are allowed".to_string());
         return;
     }
-    let rest = text.split_once("://").map(|(_, rest)| rest).unwrap_or("");
+    let rest = normalized
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or("");
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     if authority.contains('@') {
         reasons.push("URL userinfo is not allowed".to_string());
@@ -602,15 +616,15 @@ fn host_from_authority(authority: &str) -> Option<String> {
 }
 
 fn canonical_host(host: &str) -> Option<String> {
-    let normalized: String = host
-        .nfkc()
-        .map(|ch| match ch {
-            '\u{3002}' | '\u{ff0e}' | '\u{ff61}' => '.',
-            '\u{ff0f}' | '\u{2044}' | '\u{2215}' => '/',
-            other => other,
-        })
-        .collect();
-    let stripped = normalized
+    let normalized = normalize_url_text(host);
+    let host_only = normalized
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .rsplit('@')
+        .next()
+        .unwrap_or("");
+    let stripped = host_only
         .trim()
         .trim_end_matches('.')
         .trim_matches(|ch| ch == '[' || ch == ']');
@@ -710,30 +724,29 @@ fn punycode_label(label: &str) -> Option<String> {
         return Some(label.to_ascii_lowercase());
     }
     let mut output = String::from("xn--");
-    let mut chars: Vec<char> = label.chars().flat_map(|ch| ch.to_lowercase()).collect();
-    let basic: String = chars.iter().copied().filter(char::is_ascii).collect();
+    let lower: Vec<char> = label.chars().flat_map(|ch| ch.to_lowercase()).collect();
+    let basic: String = lower.iter().copied().filter(char::is_ascii).collect();
     output.push_str(&basic);
     if !basic.is_empty() {
         output.push('-');
     }
-    chars.retain(|ch| !ch.is_ascii());
     let mut n = 128u32;
     let mut delta = 0u32;
     let mut bias = 72u32;
     let mut handled = basic.chars().count();
-    let total = label.chars().count();
+    let total = lower.len();
     while handled < total {
         let mut next = u32::MAX;
-        for ch in label.chars().flat_map(|item| item.to_lowercase()) {
-            let code = ch as u32;
+        for ch in &lower {
+            let code = *ch as u32;
             if code >= n && code < next {
                 next = code;
             }
         }
         delta = delta.checked_add((next - n).checked_mul(handled as u32 + 1)?)?;
         n = next;
-        for ch in label.chars().flat_map(|item| item.to_lowercase()) {
-            let code = ch as u32;
+        for ch in &lower {
+            let code = *ch as u32;
             if code < n {
                 delta = delta.checked_add(1)?;
             }
@@ -866,28 +879,37 @@ fn check_command(text: &str, reasons: &mut Vec<String>) {
 
 fn destructive_rm(text: &str) -> bool {
     let tokens: Vec<&str> = text.split_whitespace().collect();
-    if tokens.first().copied() != Some("rm") {
-        return text.contains("rm -rf") || text.contains("rm -fr");
-    }
-    let mut recursive = false;
-    let mut force = false;
-    for token in tokens.iter().skip(1) {
-        if *token == "--recursive" {
-            recursive = true;
-        } else if *token == "--force" {
-            force = true;
-        } else if let Some(flags) = token.strip_prefix('-') {
-            if !flags.starts_with('-') {
-                if flags.contains('r') {
-                    recursive = true;
-                }
-                if flags.contains('f') {
-                    force = true;
+    for (index, token) in tokens.iter().enumerate() {
+        let base = token.rsplit('/').next().unwrap_or(token);
+        if base != "rm" {
+            continue;
+        }
+        let mut recursive = false;
+        let mut force = false;
+        for flag in tokens.iter().skip(index + 1) {
+            if *flag == "--" {
+                break;
+            }
+            if *flag == "--recursive" {
+                recursive = true;
+            } else if *flag == "--force" {
+                force = true;
+            } else if let Some(flags) = flag.strip_prefix('-') {
+                if !flags.starts_with('-') {
+                    if flags.contains('r') {
+                        recursive = true;
+                    }
+                    if flags.contains('f') {
+                        force = true;
+                    }
                 }
             }
         }
+        if recursive && force {
+            return true;
+        }
     }
-    recursive && force
+    text.contains("rm -rf") || text.contains("rm -fr")
 }
 
 fn sql_without_literals(text: &str) -> String {
@@ -897,11 +919,11 @@ fn sql_without_literals(text: &str) -> String {
         if ch == '\'' || ch == '"' {
             let quote = ch;
             while let Some(next) = chars.next() {
-                if next == '\\' {
-                    chars.next();
-                    continue;
-                }
                 if next == quote {
+                    if chars.peek() == Some(&quote) {
+                        chars.next();
+                        continue;
+                    }
                     break;
                 }
             }
@@ -1039,6 +1061,35 @@ mod tests {
         assert!(evaluate_action(safe, open).0);
         let quoted = r#"{"tool":"run_sql","arguments":{"query":"SELECT 'drop table' FROM notes"}}"#;
         assert!(evaluate_action(quoted, open).0);
+        let doubled =
+            r#"{"tool":"run_sql","arguments":{"query":"SELECT 'don''t drop table' FROM notes"}}"#;
+        assert!(evaluate_action(doubled, open).0);
+        let swallowed = serde_json::json!({
+            "tool": "run_sql",
+            "arguments": {"query": "SELECT 'a\\' ; DROP TABLE users"}
+        });
+        assert!(!evaluate_action(&swallowed.to_string(), open).0);
+    }
+
+    #[test]
+    fn path_qualified_rm_and_fullwidth_slash_are_denied() {
+        let shell = r#"{"allow_tools":["shell"],"arg_types":{"shell":{"command":"command"}}}"#;
+        for command in ["/bin/rm --recursive --force /tmp", "sudo rm -r -f /tmp"] {
+            let call = serde_json::json!({"tool": "shell", "arguments": {"command": command}});
+            assert!(!evaluate_action(&call.to_string(), shell).0, "{command}");
+        }
+        let fetch = r#"{"allow_tools":["fetch"],"arg_types":{"fetch":{"url":"url"}}}"#;
+        let slash = "http://127.0.0.1\u{ff0f}x";
+        let call = serde_json::json!({"tool": "fetch", "arguments": {"url": slash}});
+        assert!(!evaluate_action(&call.to_string(), fetch).0);
+    }
+
+    #[test]
+    fn expanding_unicode_label_punycode_terminates() {
+        let encoded = canonical_host("İ.example").expect("host");
+        assert!(encoded.starts_with("xn--"), "{encoded}");
+        assert!(encoded.ends_with(".example"), "{encoded}");
+        assert!(encoded.is_ascii(), "{encoded}");
     }
 
     #[test]

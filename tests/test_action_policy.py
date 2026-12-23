@@ -319,7 +319,29 @@ def test_ssrf_aliases_and_quoted_sql_literals():
     quoted = sql.guard_action(
         {"tool": "run_sql", "arguments": {"query": "SELECT 'drop table' FROM notes"}}
     )
+    doubled = sql.guard_action(
+        {"tool": "run_sql", "arguments": {"query": "SELECT 'don''t drop table' FROM notes"}}
+    )
+    swallowed = sql.guard_action(
+        {"tool": "run_sql", "arguments": {"query": "SELECT 'a\\' ; DROP TABLE users"}}
+    )
     assert quoted.allowed is True
+    assert doubled.allowed is True
+    assert swallowed.allowed is False
+    slash = fetch.guard_action({"tool": "fetch", "arguments": {"url": "http://127.0.0.1\uff0fx"}})
+    assert slash.allowed is False
+
+
+def test_path_qualified_and_prefixed_rm_are_denied():
+    pipeline = GuardrailsPipeline(
+        action_policy=ActionPolicy(
+            allow_tools=["shell"],
+            arg_types={"shell": {"command": "command"}},
+        )
+    )
+    for command in ["/bin/rm --recursive --force /tmp", "sudo rm -r -f /tmp"]:
+        decision = pipeline.guard_action({"tool": "shell", "arguments": {"command": command}})
+        assert decision.allowed is False, command
 
 
 def test_guard_action_records_an_observe_guard_span():
