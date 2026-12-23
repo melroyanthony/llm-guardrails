@@ -84,6 +84,9 @@ class PostProcessResult(BaseModel):
     bias: BiasReport
     """Bias-scoring results."""
 
+    blocked: bool = False
+    """If ``True`` an output guard stopped the call. PII stays unrestored."""
+
 
 class OutputStreamEvent(BaseModel):
     """One chunk of model output after the output guards have seen it.
@@ -262,9 +265,13 @@ class GuardrailsPipeline:
         text: str,
         pii_mapping: dict[str, str] | None = None,
     ) -> PostProcessResult:
-        """Run output-side guards, then restore PII when a map is present."""
+        """Run output-side guards, then restore PII when a map is present.
+
+        Custom output guards run before restore. A block skips restore and
+        sets ``blocked``.
+        """
         context = self._context(pii_mapping)
-        final_text, results, _blocked = self._run(GuardStage.OUTPUT, text, context, restore=True)
+        final_text, results, blocked = self._run(GuardStage.OUTPUT, text, context, restore=True)
         validation = empty_validation()
         bias = BiasReport(score=0.0, flags=[])
         for result in results:
@@ -278,6 +285,7 @@ class GuardrailsPipeline:
             final_text=final_text,
             validation=validation,
             bias=bias,
+            blocked=blocked,
         )
 
     async def post_process_async(
@@ -473,7 +481,7 @@ class _OutputStream:
             window = tail_window(
                 _tail_text(self.parts, self.overlap + len(chunk)), chunk, self.overlap
             )
-            return self._push_redacted(chunk, window, window)
+            return self._push_redacted(chunk, window)
         self.received += chunk
         received = self.received
         window = tail_window(received, chunk, self.overlap)
@@ -528,13 +536,14 @@ class _OutputStream:
         self.last = event
         return event
 
-    def _push_redacted(self, chunk: str, received: str, window: str) -> OutputStreamEvent | None:
+    def _push_redacted(self, chunk: str, window: str) -> OutputStreamEvent | None:
         assert self.redactor is not None
         hold = self.overlap if self.mode == "holdback" else 0
         piece = self.redactor.feed(chunk, hold=hold)
-        self.memory.redacted_text = self.redactor.preview()
+        preview = self.redactor.preview()
+        self.memory.redacted_text = preview
         shown = self.redactor.emitted
-        event = self._check(piece, shown, self.memory.redacted_text, window)
+        event = self._check(piece, shown, preview, window)
         if event.blocked:
             self.last = event
             return event
@@ -547,11 +556,12 @@ class _OutputStream:
         assert self.redactor is not None
         if self.mode == "detect" and self.last is not None and self.last.blocked:
             return None
-        self.memory.redacted_text = self.redactor.preview()
+        preview = self.redactor.preview(complete=True)
+        self.memory.redacted_text = preview
         probe = self._check(
             "",
-            self.redactor.preview(),
-            self.redactor.preview(),
+            preview,
+            preview,
             received,
             complete=True,
         )

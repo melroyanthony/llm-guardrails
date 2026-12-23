@@ -113,7 +113,12 @@ def test_pipeline_and_guard_signatures_match_v038():
         "injection",
         "blocked",
     ]
-    assert list(PostProcessResult.model_fields) == ["final_text", "validation", "bias"]
+    assert list(PostProcessResult.model_fields) == [
+        "final_text",
+        "validation",
+        "bias",
+        "blocked",
+    ]
 
 
 def test_default_pipeline_results_match_v038():

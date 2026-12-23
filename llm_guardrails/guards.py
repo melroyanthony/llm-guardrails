@@ -86,11 +86,24 @@ class GuardRegistry:
         self._guards: dict[str, Guard] = {}
 
     def register(self, guard: Guard) -> None:
-        """Add ``guard``. A second registration of the same name is an error."""
+        """Add ``guard``. A second registration of the same name is an error.
+
+        A custom ``OUTPUT`` guard is inserted before ``pii_restore`` when that
+        restore guard is already registered.
+        """
         if not isinstance(guard, Guard):
             raise TypeError("registry accepts Guard instances")
         if guard.name in self._guards:
             raise ValueError(f"guard {guard.name!r} is already registered")
+        if (
+            guard.stage == GuardStage.OUTPUT
+            and guard.name != "pii_restore"
+            and "pii_restore" in self._guards
+        ):
+            restore = self._guards.pop("pii_restore")
+            self._guards[guard.name] = guard
+            self._guards["pii_restore"] = restore
+            return
         self._guards[guard.name] = guard
 
     def remove(self, name: str) -> None:

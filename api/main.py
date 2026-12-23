@@ -39,7 +39,7 @@ from api.pii_store import (
     mapping_nbytes,
 )
 from llm_guardrails.injection_detector import ContextGuardResult, ContextItem, guard_context_async
-from llm_guardrails.pipeline import GuardrailsPipeline
+from llm_guardrails.pipeline import GuardrailsPipeline, PostProcessResult
 
 MAX_TEXT_LENGTH = 8_000
 # One request is one retrieval batch. Typical top-k is under 20. 64 is above
@@ -250,8 +250,7 @@ async def _input_response(
     return response, pre.pii_mapping, pre.blocked
 
 
-async def _output_response(text: str, mapping: dict[str, str]) -> OutputResponse:
-    post = await get_pipeline().post_process_async(text, mapping or None)
+def _output_from_post(post: PostProcessResult) -> OutputResponse:
     return OutputResponse(
         final_text=post.final_text,
         is_valid=post.validation.is_valid,
@@ -263,6 +262,11 @@ async def _output_response(text: str, mapping: dict[str, str]) -> OutputResponse
         bias_score=post.bias.score,
         bias_flags=post.bias.flags,
     )
+
+
+async def _output_response(text: str, mapping: dict[str, str]) -> OutputResponse:
+    post = await get_pipeline().post_process_async(text, mapping or None)
+    return _output_from_post(post)
 
 
 def _load_mapping(mapping_id: str | None) -> dict[str, str]:
@@ -323,8 +327,9 @@ async def guard_full(req: FullRequest):
     llm_output = req.simulated_llm_response or (
         f"[Simulated LLM response to]: {input_result.sanitised_text}"
     )
+    post = await get_pipeline().post_process_async(llm_output, mapping or None)
     return FullResponse(
         input_guard=input_result,
-        output_guard=await _output_response(llm_output, mapping),
-        blocked=False,
+        output_guard=_output_from_post(post),
+        blocked=post.blocked,
     )
