@@ -30,7 +30,7 @@ blocked False
 
 | Check | Default | Notes |
 | --- | --- | --- |
-| PII | On | Seven labels. The caller keeps the placeholder map |
+| PII | On | Eight labels. The caller keeps the placeholder map |
 | Secrets | Off | `redact_output=True` scans the reply for structured secrets |
 | Injection | On | Regex score on the prompt. `guard_context` uses the same detector |
 | `guard_action` | Deny | Allow or deny one tool or MCP call. A missing policy denies the call |

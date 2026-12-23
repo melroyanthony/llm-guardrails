@@ -4,7 +4,7 @@
 
 **Rust checks for Python. Install `ferroguard`. Import `llm_guardrails`.**
 
-Ferroguard redacts PII and secrets, scores prompt injection with an optional ONNX stage, and gates tool and MCP calls with `guard_action`. It also validates output, can redact a reply with `redact_output`, scores a few bias patterns, and can open OpenTelemetry spans. The FastAPI demo in `api/` does not call a model.
+Ferroguard redacts PII and secrets, scores prompt injection with an optional ONNX stage, and gates tool and MCP calls with `guard_action`. It also validates output, can redact a reply with `redact_output`, scores a few bias patterns, and can open OpenTelemetry spans. The FastAPI demo in `api/` does not call a model. It has no authentication. Do not expose it as a public service.
 
 [![PyPI](https://img.shields.io/pypi/v/ferroguard?label=PyPI)](https://pypi.org/project/ferroguard/)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/melroyanthony/llm-guardrails/blob/main/LICENSE)
@@ -45,7 +45,7 @@ The sanitised text is `My email is <<EMAIL_1>>. Summarise this report.`
 
 | Check | Scope | Notes |
 | --- | --- | --- |
-| PII | Input, and output when `redact_output=True` | Seven labels. Placeholders restore from the caller map |
+| PII | Input, and output when `redact_output=True` | Eight labels. Placeholders restore from the caller map |
 | Secrets | Output when `redact_output=True` | Structured keys, tokens, JWTs, and private-key blocks |
 | Injection | Prompt, plus `guard_context` | Regex score. Optional ONNX stage takes the max |
 | `guard_action` | One tool or MCP call | Allow or deny. A missing policy denies the call |

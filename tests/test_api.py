@@ -327,15 +327,16 @@ def test_many_empty_chunks_stay_bounded_and_are_accepted():
 def test_full_mapping_store_is_a_capacity_error(client: TestClient):
     from api.pii_store import MappingStore
 
-    store = MappingStore(max_entries=1, max_bytes=10_000, max_entry_bytes=1_000)
+    store = MappingStore(max_entries=1, max_bytes=10_000, max_entry_bytes=1_000, max_per_key=1)
     main._store = store
+    other = TestClient(main.app, client=("203.0.113.10", 50000))
     try:
         first = client.post("/guard/input", json={"text": "Email alice@example.com please."})
         assert first.status_code == 200
         created = first.json()
         mapping_id = created["pii_mapping_id"]
         assert isinstance(mapping_id, str)
-        second = client.post("/guard/input", json={"text": "Email carol@example.com please."})
+        second = other.post("/guard/input", json={"text": "Email carol@example.com please."})
         assert second.status_code == 503
         detail = second.json()["detail"]
         assert "cannot keep this map" in detail
@@ -352,6 +353,7 @@ def test_full_mapping_store_is_a_capacity_error(client: TestClient):
             max_entries=main.MAX_MAPPING_ENTRIES,
             max_bytes=main.MAX_MAPPING_BYTES,
             max_entry_bytes=main.MAX_MAPPING_ENTRY_BYTES,
+            max_per_key=main.MAX_MAPPING_PER_KEY,
         )
 
 
@@ -373,6 +375,7 @@ def test_oversized_mapping_is_a_capacity_error(client: TestClient):
             max_entries=main.MAX_MAPPING_ENTRIES,
             max_bytes=main.MAX_MAPPING_BYTES,
             max_entry_bytes=main.MAX_MAPPING_ENTRY_BYTES,
+            max_per_key=main.MAX_MAPPING_PER_KEY,
         )
 
 
@@ -381,7 +384,9 @@ def test_openapi_documents_mapping_store_limits(client: TestClient):
     assert "1024 maps" in description
     assert "262144" in description
     assert "65536" in description
+    assert "64 maps for one caller" in description
     assert "503" in description
+    assert "no authentication" in description
 
 
 def test_chunked_limit_does_not_use_starlette_private_body():
@@ -395,16 +400,17 @@ def test_chunked_limit_does_not_use_starlette_private_body():
 def test_store_refuses_a_new_map_instead_of_evicting():
     from api.pii_store import MappingStore
 
-    store = MappingStore(max_entries=2, max_bytes=10_000, max_entry_bytes=1_000)
-    first = store.put({"n": "1"}, 60)
-    second = store.put({"n": "2"}, 60)
-    third = store.put({"n": "3"}, 60)
+    store = MappingStore(max_entries=2, max_bytes=10_000, max_entry_bytes=1_000, max_per_key=2)
+    first = store.put({"n": "1"}, 60, "caller-a")
+    second = store.put({"n": "2"}, 60, "caller-b")
+    third = store.put({"n": "3"}, 60, "caller-c")
     assert third is None
     assert store.pop(first, 60) == {"n": "1"}
     assert store.pop(second, 60) == {"n": "2"}
     assert MappingStore().max_entries == main.MAX_MAPPING_ENTRIES
     assert MappingStore().max_bytes == main.MAX_MAPPING_BYTES
     assert MappingStore().max_entry_bytes == main.MAX_MAPPING_ENTRY_BYTES
+    assert MappingStore().max_per_key == main.MAX_MAPPING_PER_KEY
 
 
 def test_oversized_mapping_does_not_change_the_store():
@@ -421,20 +427,61 @@ def test_oversized_mapping_does_not_change_the_store():
     assert store.pop(kept, 60) == {"a": "b"}
 
 
+def test_failed_put_does_not_drop_the_callers_live_map():
+    from api.pii_store import MappingStore, mapping_nbytes
+
+    store = MappingStore(max_entries=10, max_bytes=100, max_entry_bytes=80, max_per_key=10)
+    held_b = {"bb": "x" * 68}
+    held_a = {"aa": "x" * 18}
+    incoming = {"cc": "x" * 38}
+    assert mapping_nbytes(held_b) == 70
+    assert mapping_nbytes(held_a) == 20
+    assert mapping_nbytes(incoming) == 40
+    token_b = store.put(held_b, 60, "caller-b")
+    token_a = store.put(held_a, 60, "caller-a")
+    assert token_b is not None and token_a is not None
+    refused = store.put(incoming, 60, "caller-a")
+    assert refused is None
+    assert store.nbytes == 90
+    assert store.pop(token_a, 60) == held_a
+    assert store.pop(token_b, 60) == held_b
+
+
+def test_successful_put_evicts_only_the_minimum_oldest_caller_maps():
+    from api.pii_store import MappingStore, mapping_nbytes
+
+    store = MappingStore(max_entries=10, max_bytes=100, max_entry_bytes=80, max_per_key=10)
+    held_b = {"bb": "x" * 38}
+    oldest_a = {"a1": "x" * 18}
+    newer_a = {"a2": "x" * 18}
+    incoming = {"cc": "x" * 38}
+    assert mapping_nbytes(held_b) == 40
+    assert mapping_nbytes(oldest_a) == 20
+    assert mapping_nbytes(newer_a) == 20
+    assert mapping_nbytes(incoming) == 40
+    token_b = store.put(held_b, 60, "caller-b")
+    token_old = store.put(oldest_a, 60, "caller-a")
+    token_new = store.put(newer_a, 60, "caller-a")
+    stored = store.put(incoming, 60, "caller-a")
+    assert token_b is not None and token_old is not None and token_new is not None
+    assert stored is not None
+    assert store.pop(token_old, 60) is None
+    assert store.pop(token_new, 60) == newer_a
+    assert store.pop(token_b, 60) == held_b
+    assert store.pop(stored, 60) == incoming
+    assert store.nbytes == 0
+
+
 def test_byte_budget_refuses_without_evicting():
     from api.pii_store import MappingStore
 
-    store = MappingStore(max_entries=10, max_bytes=24, max_entry_bytes=20)
-    first = store.put({"a": "1234"}, 60)
+    store = MappingStore(max_entries=10, max_bytes=24, max_entry_bytes=20, max_per_key=10)
+    first = store.put({"a": "123456789012345678"}, 60, "caller-a")
     assert first is not None
-    refused = False
-    for index in range(10):
-        token = store.put({str(index): "1234"}, 60)
-        if token is None:
-            refused = True
-            break
-    assert refused
-    assert store.pop(first, 60) == {"a": "1234"}
+    refused = store.put({"b": "123456789012345678"}, 60, "caller-b")
+    assert refused is None
+    assert store.nbytes <= store.max_bytes
+    assert store.pop(first, 60) == {"a": "123456789012345678"}
 
 
 def test_full_restores_without_returning_the_mapping(client: TestClient):
@@ -560,3 +607,206 @@ def test_validator_raised_error_is_still_a_422_list(client: TestClient):
     assert isinstance(detail, list)
     assert detail[0]["type"] == "value_error"
     assert "probe" in detail[0]["msg"]
+
+
+def test_expired_entries_are_evicted_before_live_entries(monkeypatch: pytest.MonkeyPatch):
+    from api import pii_store
+    from api.pii_store import MappingStore
+
+    clock = {"now": 0.0}
+    monkeypatch.setattr(pii_store.time, "monotonic", lambda: clock["now"])
+    store = MappingStore(max_entries=2, max_bytes=10_000, max_entry_bytes=1_000, max_per_key=2)
+    expired = store.put({"n": "old"}, 10, "caller-a")
+    clock["now"] = 5.0
+    live = store.put({"n": "live"}, 10, "caller-b")
+    clock["now"] = 11.0
+    fresh = store.put({"n": "new"}, 10, "caller-c")
+    assert expired is not None
+    assert live is not None
+    assert fresh is not None
+    assert store.pop(expired, 10) is None
+    assert store.pop(live, 10) == {"n": "live"}
+    assert store.pop(fresh, 10) == {"n": "new"}
+
+
+def test_per_key_cap_isolates_one_noisy_caller():
+    from api.pii_store import MappingStore
+
+    store = MappingStore(max_entries=3, max_bytes=10_000, max_entry_bytes=1_000, max_per_key=1)
+    first_a = store.put({"n": "a1"}, 60, "caller-a")
+    kept_b = store.put({"n": "b1"}, 60, "caller-b")
+    second_a = store.put({"n": "a2"}, 60, "caller-a")
+    assert first_a is not None and kept_b is not None and second_a is not None
+    assert store.pop(first_a, 60) is None
+    assert store.pop(kept_b, 60) == {"n": "b1"}
+    assert store.pop(second_a, 60) == {"n": "a2"}
+
+
+def test_global_cap_still_bounds_total_memory():
+    from api.pii_store import MappingStore
+
+    store = MappingStore(max_entries=2, max_bytes=10_000, max_entry_bytes=1_000, max_per_key=2)
+    first = store.put({"n": "1"}, 60, "caller-a")
+    second = store.put({"n": "2"}, 60, "caller-b")
+    third = store.put({"n": "3"}, 60, "caller-c")
+    assert first is not None and second is not None
+    assert third is None
+    assert len(store) == 2
+    assert store.pop(first, 60) == {"n": "1"}
+    assert store.pop(second, 60) == {"n": "2"}
+
+
+def test_spoofed_forwarded_for_cannot_bypass_per_caller_limits(client: TestClient):
+    from api.pii_store import MappingStore
+
+    store = MappingStore(max_entries=4, max_bytes=10_000, max_entry_bytes=1_000, max_per_key=1)
+    main._store = store
+    try:
+        first = client.post(
+            "/guard/input",
+            json={"text": "Email alice@example.com please."},
+            headers={"X-Forwarded-For": "198.51.100.10"},
+        )
+        second = client.post(
+            "/guard/input",
+            json={"text": "Email carol@example.com please."},
+            headers={"X-Forwarded-For": "198.51.100.11"},
+        )
+        assert first.status_code == 200
+        assert second.status_code == 200
+        missing = client.post(
+            "/guard/output",
+            json={
+                "text": first.json()["sanitised_text"],
+                "pii_mapping_id": first.json()["pii_mapping_id"],
+            },
+        )
+        assert missing.status_code == 404
+        assert "final_text" not in missing.json()
+        restored = client.post(
+            "/guard/output",
+            json={
+                "text": second.json()["sanitised_text"],
+                "pii_mapping_id": second.json()["pii_mapping_id"],
+            },
+        )
+        assert restored.status_code == 200
+        assert "carol@example.com" in restored.json()["final_text"]
+    finally:
+        main._store = MappingStore(
+            max_entries=main.MAX_MAPPING_ENTRIES,
+            max_bytes=main.MAX_MAPPING_BYTES,
+            max_entry_bytes=main.MAX_MAPPING_ENTRY_BYTES,
+            max_per_key=main.MAX_MAPPING_PER_KEY,
+        )
+
+
+def test_trusted_proxy_forwarded_for_separates_callers(client: TestClient):
+    from api.pii_store import MappingStore
+
+    store = MappingStore(max_entries=4, max_bytes=10_000, max_entry_bytes=1_000, max_per_key=1)
+    main._store = store
+    main.TRUSTED_PROXY_HOSTS = frozenset({"testclient"})
+    try:
+        first = client.post(
+            "/guard/input",
+            json={"text": "Email alice@example.com please."},
+            headers={"X-Forwarded-For": "198.51.100.10"},
+        )
+        second = client.post(
+            "/guard/input",
+            json={"text": "Email carol@example.com please."},
+            headers={"X-Forwarded-For": "198.51.100.11"},
+        )
+        assert first.status_code == 200
+        assert second.status_code == 200
+        restored = client.post(
+            "/guard/output",
+            json={
+                "text": first.json()["sanitised_text"],
+                "pii_mapping_id": first.json()["pii_mapping_id"],
+            },
+        )
+        assert restored.status_code == 200
+        assert "alice@example.com" in restored.json()["final_text"]
+    finally:
+        main.TRUSTED_PROXY_HOSTS = frozenset()
+        main._store = MappingStore(
+            max_entries=main.MAX_MAPPING_ENTRIES,
+            max_bytes=main.MAX_MAPPING_BYTES,
+            max_entry_bytes=main.MAX_MAPPING_ENTRY_BYTES,
+            max_per_key=main.MAX_MAPPING_PER_KEY,
+        )
+
+
+def test_evicted_mapping_id_is_an_explicit_error(client: TestClient):
+    from api.pii_store import MappingStore
+
+    store = MappingStore(max_entries=4, max_bytes=10_000, max_entry_bytes=1_000, max_per_key=1)
+    main._store = store
+    try:
+        first = client.post("/guard/input", json={"text": "Email alice@example.com please."})
+        second = client.post("/guard/input", json={"text": "Email carol@example.com please."})
+        assert first.status_code == 200
+        assert second.status_code == 200
+        missing = client.post(
+            "/guard/output",
+            json={
+                "text": f"Reply to {first.json()['sanitised_text']}",
+                "pii_mapping_id": first.json()["pii_mapping_id"],
+            },
+        )
+        assert missing.status_code == 404
+        detail = missing.json()["detail"].lower()
+        assert "expired" in detail or "unknown" in detail
+        assert "alice@example.com" not in missing.text
+        assert "final_text" not in missing.json()
+    finally:
+        main._store = MappingStore(
+            max_entries=main.MAX_MAPPING_ENTRIES,
+            max_bytes=main.MAX_MAPPING_BYTES,
+            max_entry_bytes=main.MAX_MAPPING_ENTRY_BYTES,
+            max_per_key=main.MAX_MAPPING_PER_KEY,
+        )
+
+
+def _caller_request(peer: str, forwarded: str | None):
+    from starlette.requests import Request
+
+    headers: list[tuple[bytes, bytes]] = []
+    if forwarded is not None:
+        headers.append((b"x-forwarded-for", forwarded.encode("latin-1")))
+    return Request(
+        {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/",
+            "raw_path": b"/",
+            "query_string": b"",
+            "headers": headers,
+            "client": (peer, 50000),
+            "server": ("testserver", 80),
+        }
+    )
+
+
+def test_trusted_proxy_walks_forwarded_for_from_the_right():
+    main.TRUSTED_PROXY_HOSTS = frozenset({"testclient", "192.0.2.2"})
+    try:
+        spoofed = main.caller_key(_caller_request("testclient", "203.0.113.99, 198.51.100.7"))
+        hopped = main.caller_key(
+            _caller_request("testclient", "203.0.113.99, 198.51.100.7, 192.0.2.2")
+        )
+        empty = main.caller_key(_caller_request("testclient", ""))
+        trusted_only = main.caller_key(_caller_request("testclient", "192.0.2.2, 192.0.2.2"))
+        missing = main.caller_key(_caller_request("testclient", None))
+        assert spoofed == "198.51.100.7"
+        assert hopped == "198.51.100.7"
+        assert empty == "testclient"
+        assert trusted_only == "testclient"
+        assert missing == "testclient"
+    finally:
+        main.TRUSTED_PROXY_HOSTS = frozenset()

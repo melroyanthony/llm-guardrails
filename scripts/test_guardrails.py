@@ -106,11 +106,21 @@ def check_release_bumps() -> None:
     for subject, label in (
         ("🐛 fix(api): close the stream\n", "fix"),
         ("✅ test(api): cover the stream\n", "test"),
-        ("📝 docs(api): describe the stream\n", "docs"),
     ):
         decision = release.decide(subject, "0.4.0", None)
         expect(decision["action"] == "publish", f"{label} still releases")
         expect(decision["bump"] == "patch" and decision["version"] == "0.4.1", f"{label} is patch")
+    docs = release.decide("📝 docs(api): describe the stream\n", "0.4.0", None)
+    expect(docs["action"] == "skip", "docs-only skips the release pull request")
+    mixed = release.decide_unreleased(
+        [
+            "📝 docs(api): describe the stream\n",
+            "🐛 fix(api): close the stream\n",
+        ],
+        "0.4.0",
+    )
+    expect(mixed["action"] == "publish", "docs plus fix still releases")
+    expect(mixed["bump"] == "patch" and mixed["version"] == "0.4.1", "docs plus fix is patch")
     prose = (
         "👷 ci(release): bump minor on breaking changes while below 1.0\n\n"
         "The only change is a breaking marker (`!` or `BREAKING CHANGE:`) while the major is 0.\n"
@@ -126,7 +136,7 @@ def check_release_bumps() -> None:
         tick_decision["bump"] == "patch" and tick_decision["version"] == "0.6.2",
         "backtick mention is patch",
     )
-    inline = "📝 docs(api): describe the marker\n\nSee BREAKING CHANGE: error shape in the notes.\n"
+    inline = "🐛 fix(api): describe the marker\n\nSee BREAKING CHANGE: error shape in the notes.\n"
     inline_decision = release.decide(inline, "0.6.1", None)
     expect(
         inline_decision["bump"] == "patch" and inline_decision["version"] == "0.6.2",

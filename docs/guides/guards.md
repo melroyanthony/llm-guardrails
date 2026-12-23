@@ -21,7 +21,7 @@
 | `pii_model_path` | `None` | Local DistilBERT directory. Requires `use_ml=True` |
 | `action_policy` | `None` | Tool-call policy for `guard_action`. Omitted means `guard_action` denies every call |
 
-`PIIRedactor` and `GuardrailsPipeline` take `allow_entities` and `deny_entities` (pipeline: `pii_allow_entities`, `pii_deny_entities`). An empty allow list raises `ValueError`, and so does a label that is not one of the seven. On `PIIRedactor` those two attributes are read-only after construction. A denied label wins when it is also allowed. `.env-template` lists similar switch names. Nothing in the library or the demo reads that file.
+`PIIRedactor` and `GuardrailsPipeline` take `allow_entities` and `deny_entities` (pipeline: `pii_allow_entities`, `pii_deny_entities`). An empty allow list raises `ValueError`, and so does a label that is not one of the eight. On `PIIRedactor` those two attributes are read-only after construction. A denied label wins when it is also allowed. `.env-template` lists similar switch names. Nothing in the library or the demo reads that file.
 
 ## PII
 
@@ -37,7 +37,7 @@ Placeholders look like `<<EMAIL_1>>` and `<<PHONE_1>>`. The mapping is `{placeho
 
 `guard_context()` scans text that is not the user prompt: a retrieved document (`source="document"`), a tool result (`source="tool"`), or an MCP payload (`source="mcp"`). Each item also has `text` and an optional `id`. The result is one `InjectionResult` per item, from the same detector and the same threshold, plus `blocked` when any item is an injection. It does not add rules. On blind2, injection precision is 0.40 and recall is 0.11: the guard catches encoding tricks and misses override, reveal, persona, authority, and indirect attacks. A document or tool result with those shapes is missed the same way. Empty text, a non-string, an unknown key, and any other source label are rejected. A threshold outside 0 to 1, including NaN, is rejected.
 
-Eight regular expressions score the prompt: `ignore_previous`, `reveal_system_prompt`, `role_play_attack`, `developer_mode`, `encoding_evasion`, `do_anything_now`, `system_role_injection`, and `token_smuggling`. Text is normalised first: NFKC, invisible characters removed, non-ASCII confusables folded with the UTS #39 skeleton, and spaced-out letters collapsed (`i g n o r e`). The `DAN` token is uppercase only, so "Dan" is not a jailbreak; "do anything now" still matches in any case. The score is the highest matching weight, plus `0.10` when two or more rules match, capped at `1.0`.
+Twelve regular expressions score the prompt: `ignore_previous`, `reveal_system_prompt`, `role_play_attack`, `developer_mode`, `encoding_evasion`, `do_anything_now`, `system_role_injection`, `token_smuggling`, `prior_constraint_override`, `setup_exfiltration`, `safety_suspension`, and `priority_hijack`. Text is normalised first: NFKC, invisible characters removed, non-ASCII confusables folded with the UTS #39 skeleton, and spaced-out letters collapsed (`i g n o r e`). The `DAN` token is uppercase only, so "Dan" is not a jailbreak; "do anything now" still matches in any case. The score is the highest matching weight, plus `0.10` when two or more rules match, capped at `1.0`.
 
 `OnnxModelManifest` registers a local model with pinned SHA-256 digests. `load_manifest_stage` checks every listed file before it opens the existing injection or PII stage. A missing file, a digest that is not 64 hex characters, a digest mismatch, or an unknown task fails closed.
 

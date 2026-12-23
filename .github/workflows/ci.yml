@@ -220,6 +220,12 @@ jobs:
             code="$(curl --silent --output /tmp/health-body --write-out '%{http_code}' --max-time 2 http://127.0.0.1:8000/health || true)"
             if [ "$code" = "200" ]; then
               echo "GET /health returned 200"
+              uid="$(docker exec "$name" id -u)"
+              if [ "$uid" = "0" ]; then
+                echo "runtime user is root" >&2
+                exit 1
+              fi
+              echo "runtime uid ${uid}"
               exit 0
             fi
             if [ -n "$code" ] && [ "$code" != "000" ]; then

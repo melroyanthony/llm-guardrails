@@ -1,6 +1,7 @@
 # Releasing
 
-A push to `main` opens a release pull request. Merging that pull request
+A push to `main` opens a release pull request unless every releasable commit
+since the last tag is `docs`. Merging that pull request
 publishes in the workflow run that the merge starts. The workflow is
 [`.github/workflows/release.yml`](.github/workflows/release.yml). It does not
 push `main`. PyPI trusted publishing runs in that merge run. A workflow that
@@ -48,8 +49,9 @@ or a footer line that starts with `BREAKING CHANGE: ` or `BREAKING-CHANGE: `
 followed by text, bumps minor while the version is below 1.0.0 and major from
 1.0.0 up. The changelog section is still Breaking changes. A mention in prose
 is not a footer. The highest bump in the range wins. A subject that is not
-conventional is ignored. If nothing in the range is releasable, the action is
-`skip` and the job exits without publishing.
+conventional is ignored. If nothing in the range is releasable, or every
+releasable commit is `docs`, the action is `skip` and the job exits without
+publishing.
 
 If no `vX.Y.Z` tag exists and `.version` is not `0.0.0`, the script exits
 instead of treating the whole history as unreleased.

@@ -2,7 +2,8 @@
 """Classify commits since the last tag and decide the next release.
 
 feat bumps minor, and every other type in ``commit-types.json`` bumps patch,
-including test, ci, docs, and chore. A breaking marker (``!`` or a
+including test, ci, docs, and chore. A range whose releasable commits are
+all ``docs`` skips the release pull request. A breaking marker (``!`` or a
 ``BREAKING CHANGE:`` footer) bumps major once the current version is 1.0.0
 or newer, and bumps minor while the major is still 0. The changelog section
 stays Breaking changes either way. The highest bump among unreleased commits
@@ -165,6 +166,7 @@ def decide_unreleased(messages: list[str], version: str, tip_title: str | None =
         }
     changes: list[dict[str, str]] = []
     best = "none"
+    types: list[str] = []
     for index, message in enumerate(messages):
         title = tip_title if index == len(messages) - 1 else None
         subject = _subject_of(message, title)
@@ -180,12 +182,19 @@ def decide_unreleased(messages: list[str], version: str, tip_title: str | None =
                 "bump": classified["bump"],
             }
         )
+        types.append(classified["type"])
         if _BUMP_RANK[classified["bump"]] > _BUMP_RANK[best]:
             best = classified["bump"]
     if best == "none" or not changes:
         return {
             "action": "skip",
             "reason": "subject is not releasable",
+            "subject": tip_subject,
+        }
+    if types and all(name == "docs" for name in types):
+        return {
+            "action": "skip",
+            "reason": "docs-only changes do not open a release pull request",
             "subject": tip_subject,
         }
     new_version = bump_version(version, best)
@@ -559,6 +568,7 @@ def _check_decisions() -> None:
     _expect(with_ci["version"], "0.3.0", "ci commit keeps v0.3.0")
     _expect(with_ci["bump"], "minor", "ci does not lower the bump")
     _expect(len(with_ci["changes"]), 3, "ci commit is in the changelog")
+    _check_docs_only_skips_the_release_pull_request()
     _check_two_unreleased_commits_render_both_entries()
     _check_highest_bump_skips_a_middle_release_commit()
     _check_uppercase_or_digit_description()
@@ -684,6 +694,31 @@ def _workspace_tags() -> str:
         text=True,
     )
     return result.stdout
+
+
+def _check_docs_only_skips_the_release_pull_request() -> None:
+    """A docs-only range skips. A docs commit beside a fix still publishes."""
+    docs_only = decide_unreleased(
+        [
+            "📝 docs(guides): name the twelve regex rules\n",
+            "📝 docs(demo): warn that the API has no auth\n",
+        ],
+        "0.8.7",
+    )
+    _expect(docs_only["action"], "skip", "docs-only action")
+    _expect(
+        docs_only["reason"],
+        "docs-only changes do not open a release pull request",
+        "docs-only reason",
+    )
+    mixed = decide_unreleased(
+        [
+            "📝 docs(guides): name the twelve regex rules\n",
+            "🐛 fix(api): keep the owner check\n",
+        ],
+        "0.8.7",
+    )
+    _expect(mixed["action"], "publish", "docs plus fix still publishes")
 
 
 def _check_two_unreleased_commits_render_both_entries() -> None:
