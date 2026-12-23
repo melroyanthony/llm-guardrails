@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.8.9](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.8.9) (2026-12-23)
+
+### Chores
+
+* chore(api): bound demo PII store and skip docs-only releases
+
 ## [0.8.8](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.8.8) (2026-12-23)
 
 ### Bug Fixes
