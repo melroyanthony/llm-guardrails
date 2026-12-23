@@ -7,6 +7,7 @@ concerns and can take more. The whitespace of a name is the registry key.
 from __future__ import annotations
 
 import json
+import re
 from abc import ABC, abstractmethod
 from enum import StrEnum
 from typing import Any
@@ -304,6 +305,15 @@ class OutputRedactGuard(Guard):
 
     def check(self, text: str, *, context: GuardContext) -> GuardResult:
         """Redact leaked PII and secrets. The input placeholder map is unchanged."""
+        if context.stream_scan is not None and (
+            context.stream_window is not None or context.stream_complete
+        ):
+            return GuardResult(
+                name=self.name,
+                passed=True,
+                blocks=False,
+                text=context.stream_scan.redacted_text,
+            )
         shielded, shields = _shield_placeholders(text, context.pii_mapping)
         redacted, secret_mapping = redact_secrets(shielded)
         redacted, pii_mapping = self._redactor.redact(redacted)
@@ -361,13 +371,21 @@ class PiiRestoreGuard(Guard):
         return GuardResult(name=self.name, passed=True, blocks=False, text=restored)
 
 
+_PLACEHOLDER_TOKEN = re.compile(r"<<[A-Z][A-Z0-9_]*>>")
+
+
 def _shield_placeholders(text: str, mapping: dict[str, str]) -> tuple[str, dict[str, str]]:
-    """Hide input placeholders so output redaction cannot reuse their names."""
+    """Hide existing placeholders so output redaction cannot rename them."""
     shields: dict[str, str] = {}
-    for index, placeholder in enumerate(mapping):
-        token = f"\ue000{index}\ue001"
-        shields[token] = placeholder
-        text = text.replace(placeholder, token)
+    found = list(mapping)
+    for match in _PLACEHOLDER_TOKEN.finditer(text):
+        token = match.group(0)
+        if token not in found:
+            found.append(token)
+    for index, placeholder in enumerate(found):
+        shield = f"\ue000{index}\ue001"
+        shields[shield] = placeholder
+        text = text.replace(placeholder, shield)
     return text, shields
 
 

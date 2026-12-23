@@ -9,13 +9,20 @@ pipeline runs the ordinary full-text output checks once.
 ``detect`` yields every chunk as it arrives. ``holdback`` keeps the
 overlap tail unreleased until the next chunk or the end of the stream,
 and it scans that tail before releasing it.
+
+When output redaction is on, both modes hold an unstable tail so a
+secret or PII match split across chunks is not emitted raw. The scanner
+reads a bounded window: released lookbehind plus the unreleased tail.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from llm_guardrails.output_validator import ValidationIssue, ValidationResult, ValidationRules
+from llm_guardrails.pii_redactor import regex_spans
+from llm_guardrails.secrets import scan_secrets
 
 STREAM_OVERLAP = 256
 STREAM_MODES = frozenset({"detect", "holdback"})
@@ -52,6 +59,7 @@ class StreamMemory:
     blocked: set[str] = field(default_factory=set)
     hedges: set[str] = field(default_factory=set)
     byte_length: int = 0
+    redacted_text: str = ""
 
 
 def require_stream_mode(mode: str) -> str:
@@ -142,3 +150,382 @@ def window_validation(memory: StreamMemory, rules: ValidationRules | None) -> Va
             )
     valid = not any(issue.severity == "error" for issue in issues)
     return ValidationResult(is_valid=valid, issues=issues, hallucination_score=score)
+
+
+# Lookbehind covers NAME and DATE_OF_BIRTH context. Right context is 24 chars.
+_REDACT_LOOKBEHIND = 80
+_REDACT_RIGHT_CONTEXT = 24
+MAX_PRIVATE_KEY_HOLD = 65_536
+
+# A suffix that can still grow into a match, or still change a word boundary.
+_OPEN_SUFFIXES = (
+    re.compile(r"[A-Za-z0-9._%+-]+(?:@[A-Za-z0-9.-]*)?$"),
+    re.compile(r"\+?[\d(][\d ().+-]*$"),
+    re.compile(r"\d{1,2}(?:[/-]\d{0,2}(?:[/-]\d{0,4})?)?$"),
+    re.compile(r"[A-Z][a-z]*(?:\s+[A-Z][a-z]*)?\s*$"),
+    re.compile(r"(?i)(?:authorization\s*:?\s*)?bearer(?:\s+[A-Za-z0-9_\-.=]*)?$"),
+    re.compile(
+        r"(?i)(?:api[_-]?key|secret(?:_key)?|access[_-]?token)"
+        r"(?:\s*[:=]\s*[\"']?[A-Za-z0-9_\-+/=]*)?$"
+    ),
+    re.compile(r"(?:AKIA|ASIA)[0-9A-Z]*$"),
+    re.compile(r"(?:ghp|gho|ghu|ghs|ghr)(?:_[A-Za-z0-9]*)?$"),
+    re.compile(r"github_pat_[A-Za-z0-9_]*$"),
+    re.compile(r"sk-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_-]*$"),
+    re.compile(r"xai-[A-Za-z0-9]*$"),
+    re.compile(r"(?:sk|rk)_(?:live|test)?_?[A-Za-z0-9]*$"),
+    re.compile(r"xox[baprs]-?[A-Za-z0-9-]*$"),
+    re.compile(r"eyJ[A-Za-z0-9_.-]*$"),
+    re.compile(r"-----BEGIN [A-Z0-9 -]*$"),
+    re.compile(r"-----[A-Z ]*$"),
+    re.compile(r"(?i)\bauthorization\s*:?\s*$"),
+    re.compile(r"<<[A-Z0-9_]*>{0,2}$"),
+)
+_PRIVATE_BEGIN = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
+_PRIVATE_END = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
+_OPEN_CONTINUE = re.compile(r"^[A-Za-z0-9._%+\-@=:/'\"\\<>]*$")
+
+
+def _open_continues(held: str, chunk: str) -> bool:
+    """Return whether ``chunk`` can only extend the current held suffix."""
+    if not chunk:
+        return True
+    if "-----BEGIN" in held and "-----END" not in held:
+        return "-----END" not in chunk
+    return _OPEN_CONTINUE.fullmatch(chunk) is not None
+
+
+def _apply_spans(
+    text: str,
+    spans: list[tuple[int, int, str]],
+    counts: dict[str, int],
+) -> str:
+    numbered: list[tuple[int, int, str]] = []
+    for start, end, label in spans:
+        counts[label] = counts.get(label, 0) + 1
+        numbered.append((start, end, f"<<OUTPUT_{label}_{counts[label]}>>"))
+    redacted = text
+    for start, end, placeholder in sorted(numbered, key=lambda item: item[0], reverse=True):
+        redacted = redacted[:start] + placeholder + redacted[end:]
+    return redacted
+
+
+def _pii_spans(
+    text: str,
+    allow: tuple[str, ...] | None,
+    deny: tuple[str, ...] | None,
+    stage: object | None,
+) -> list[tuple[int, int, str, str]]:
+    spans = list(regex_spans(text, allow, deny))
+    if stage is None:
+        return spans
+    occupied = [(start, end, label, matched) for start, end, label, matched in spans]
+    person_spans = stage.person_spans(text)  # type: ignore[attr-defined]
+    for start, end, matched in person_spans:
+        if any(not (end <= left or start >= right) for left, right, _label, _text in occupied):
+            continue
+        spans.append((start, end, "NAME", matched))
+    return spans
+
+
+def unstable_redact_start(
+    text: str,
+    allow: tuple[str, ...] | None = None,
+    deny: tuple[str, ...] | None = None,
+    stage: object | None = None,
+) -> int:
+    """Return the first index that is not yet safe to release."""
+    hold = len(text)
+    for pattern in _OPEN_SUFFIXES:
+        match = pattern.search(text)
+        if match:
+            hold = min(hold, match.start())
+    begin = None
+    for match in _PRIVATE_BEGIN.finditer(text):
+        begin = match.start()
+    if begin is not None and _PRIVATE_END.search(text, begin) is None:
+        hold = min(hold, begin)
+    secrets = list(scan_secrets(text))
+    for start, end, _label, _matched in secrets:
+        if end >= len(text) or end > hold:
+            hold = min(hold, start)
+    for start, end, label, _matched in _pii_spans(text, allow, deny, stage):
+        if any(not (end <= left or start >= right) for left, right, _lab, _txt in secrets):
+            continue
+        needs_right_context = (
+            label in {"NAME", "DATE_OF_BIRTH"} and len(text) - end < _REDACT_RIGHT_CONTEXT
+        )
+        if end >= len(text) or end > hold or needs_right_context:
+            hold = min(hold, start)
+    return hold
+
+
+class StreamRedactor:
+    """Release redacted output while holding an unstable raw tail."""
+
+    def __init__(
+        self,
+        allow: tuple[str, ...] | None = None,
+        deny: tuple[str, ...] | None = None,
+        stage: object | None = None,
+    ) -> None:
+        """Keep the same PII label filters as the output redactor."""
+        self.allow = allow
+        self.deny = deny
+        self.stage = stage
+        self.parts: list[str] = []
+        self.base = 0
+        self.length = 0
+        self.released = 0
+        self.emitted = ""
+        self.hold_from: int | None = None
+        self.private_from: int | None = None
+        self.private_swallow = False
+        self.swallow_buf = ""
+        self.secret_counts: dict[str, int] = {}
+        self.pii_counts: dict[str, int] = {}
+
+    def feed(self, chunk: str, *, hold: int = 0) -> str:
+        """Append ``chunk`` and return the newly releasable redacted text."""
+        if self.private_swallow:
+            return self._swallow_private(chunk, hold=hold)
+        self.parts.append(chunk)
+        self.length += len(chunk)
+        self._compact()
+        self._note_private_key(chunk)
+        released = self._release(hold=hold, final=False, chunk=chunk)
+        return released + self._cap_private_key()
+
+    def finish(self) -> str:
+        """Redact and release the held tail."""
+        if self.private_swallow:
+            self.swallow_buf = ""
+            return ""
+        capped = self._cap_private_key()
+        if self.private_swallow:
+            return capped
+        return capped + self._release(hold=0, final=True)
+
+    def preview(self) -> str:
+        """Return redacted text for guards, without raw held secrets or PII."""
+        if self.private_from is not None or self.private_swallow:
+            return self.emitted
+        if self.released >= self.length:
+            return self.emitted
+        pending = self._redact_range(
+            self.released,
+            self.length,
+            dict(self.secret_counts),
+            dict(self.pii_counts),
+        )
+        return self.emitted + pending
+
+    def _release(self, *, hold: int, final: bool, chunk: str = "") -> str:
+        cut = self.length if final else self._safe_cut(hold, chunk)
+        if cut <= self.released:
+            return ""
+        piece = self._redact_range(self.released, cut, self.secret_counts, self.pii_counts)
+        self.released = cut
+        self.emitted += piece
+        if self.released >= self.length:
+            self.hold_from = None
+        self._trim()
+        return piece
+
+    def _cap_private_key(self) -> str:
+        """Replace an unclosed private key that exceeds the hold cap."""
+        if self.private_from is None:
+            return ""
+        if self.length - self.private_from <= MAX_PRIVATE_KEY_HOLD:
+            return ""
+        prefix = ""
+        if self.released < self.private_from:
+            prefix = self._redact_range(
+                self.released, self.private_from, self.secret_counts, self.pii_counts
+            )
+        self.secret_counts["PRIVATE_KEY"] = self.secret_counts.get("PRIVATE_KEY", 0) + 1
+        placeholder = f"<<OUTPUT_PRIVATE_KEY_{self.secret_counts['PRIVATE_KEY']}>>"
+        piece = prefix + placeholder
+        self.emitted += piece
+        self.parts = []
+        self.base = self.length
+        self.released = self.length
+        self.private_from = None
+        self.hold_from = None
+        self.private_swallow = True
+        self.swallow_buf = ""
+        return piece
+
+    def _swallow_private(self, chunk: str, *, hold: int) -> str:
+        """Drop unclosed key bytes after the cap, and resume after an END marker."""
+        self.swallow_buf += chunk
+        match = _PRIVATE_END.search(self.swallow_buf)
+        if match is None:
+            self.swallow_buf = self.swallow_buf[-64:]
+            return ""
+        after = self.swallow_buf[match.end() :]
+        self.swallow_buf = ""
+        self.private_swallow = False
+        if not after:
+            return ""
+        return self.feed(after, hold=hold)
+
+    def _note_private_key(self, chunk: str) -> None:
+        recent = self._tail(max(80, len(chunk) + 80))
+        base = self.length - len(recent)
+        search_from = 0
+        if self.private_from is not None:
+            end = _PRIVATE_END.search(recent)
+            if end is None:
+                return
+            self.private_from = None
+            search_from = end.end()
+        open_at: int | None = None
+        while True:
+            begin = _PRIVATE_BEGIN.search(recent, search_from)
+            if begin is None:
+                break
+            end = _PRIVATE_END.search(recent, begin.end())
+            if end is None:
+                open_at = base + begin.start()
+                break
+            search_from = end.end()
+        self.private_from = open_at
+
+    def _safe_cut(self, hold: int, chunk: str) -> int:
+        if self.private_from is not None:
+            cut = self.private_from
+            cut = max(cut, self.released)
+            limit = max(self.released, self.length - hold)
+            return min(cut, limit, self.length)
+        held_tail = self._tail(48)
+        if self.hold_from is not None and _open_continues(held_tail, chunk):
+            cut = self.hold_from
+        else:
+            window_start = max(0, self.released - _REDACT_LOOKBEHIND)
+            # A long open candidate stays held. Rescan only the recent tail
+            # plus lookbehind, then keep the earlier hold point.
+            if self.hold_from is not None and self.length - self.hold_from > _REDACT_LOOKBEHIND:
+                window_start = max(self.hold_from, self.length - _REDACT_LOOKBEHIND - len(chunk))
+            window = self._slice(window_start, self.length)
+            if self.length - window_start > _REDACT_LOOKBEHIND + len(chunk) + 80:
+                window = self._tail(_REDACT_LOOKBEHIND + len(chunk) + 80)
+                window_start = self.length - len(window)
+            relative = unstable_redact_start(window, self.allow, self.deny, self.stage)
+            cut = window_start + relative
+            if self.hold_from is not None and cut > self.hold_from and relative == 0:
+                cut = self.hold_from
+            self.hold_from = cut if cut < self.length else None
+        cut = max(cut, self.released)
+        limit = max(self.released, self.length - hold)
+        return min(cut, limit, self.length)
+
+    def _compact(self) -> None:
+        if len(self.parts) > 32:
+            self.parts = ["".join(self.parts)]
+
+    def _slice(self, start: int, end: int) -> str:
+        if start >= end:
+            return ""
+        pieces: list[str] = []
+        offset = self.base
+        for part in self.parts:
+            nxt = offset + len(part)
+            if nxt > start and offset < end:
+                pieces.append(part[max(start, offset) - offset : min(end, nxt) - offset])
+            if offset >= end:
+                break
+            offset = nxt
+        return "".join(pieces)
+
+    def _tail(self, count: int) -> str:
+        if count <= 0 or not self.parts:
+            return ""
+        pieces: list[str] = []
+        size = 0
+        for part in reversed(self.parts):
+            pieces.append(part)
+            size += len(part)
+            if size >= count:
+                break
+        text = "".join(reversed(pieces))
+        if len(text) <= count:
+            return text
+        return text[-count:]
+
+    def _trim(self) -> None:
+        keep_from = max(0, self.released - _REDACT_LOOKBEHIND)
+        if self.hold_from is not None:
+            keep_from = min(keep_from, self.hold_from)
+        if self.private_from is not None:
+            keep_from = min(keep_from, self.private_from)
+        drop = keep_from - self.base
+        if drop <= 0:
+            return
+        kept: list[str] = []
+        offset = self.base
+        for part in self.parts:
+            nxt = offset + len(part)
+            if nxt > keep_from:
+                kept.append(part[max(keep_from, offset) - offset :])
+            offset = nxt
+        self.parts = kept
+        self.base = keep_from
+
+    def _redact_range(
+        self,
+        start: int,
+        end: int,
+        secret_counts: dict[str, int],
+        pii_counts: dict[str, int],
+    ) -> str:
+        if start >= end:
+            return ""
+        window_start = max(0, start - _REDACT_LOOKBEHIND)
+        scan = self._slice(window_start, self.length)
+        secret_spans = [
+            (span_start + window_start, span_end + window_start, label)
+            for span_start, span_end, label, _matched in scan_secrets(scan)
+            if span_start + window_start >= start and span_end + window_start <= end
+        ]
+        release = self._slice(start, end)
+        local_secrets = [
+            (span_start - start, span_end - start, label)
+            for span_start, span_end, label in secret_spans
+        ]
+        prior_counts = dict(secret_counts)
+        secret_release = _apply_spans(release, local_secrets, secret_counts)
+        scan_secret_spans = [
+            (span_start, span_end, label)
+            for span_start, span_end, label, _matched in scan_secrets(scan)
+        ]
+        lookbehind = [span for span in scan_secret_spans if span[1] + window_start <= start]
+        lookbehind_counts: dict[str, int] = {}
+        for _start, _end, label in lookbehind:
+            lookbehind_counts[label] = lookbehind_counts.get(label, 0) + 1
+        scan_numbers: dict[str, int] = {
+            label: prior_counts.get(label, 0) - lookbehind_counts.get(label, 0)
+            for label in {span[2] for span in scan_secret_spans}
+        }
+        numbered_scan: list[tuple[int, int, str]] = []
+        shift = 0
+        for span_start, span_end, label in scan_secret_spans:
+            scan_numbers[label] = scan_numbers.get(label, 0) + 1
+            placeholder = f"<<OUTPUT_{label}_{scan_numbers[label]}>>"
+            numbered_scan.append((span_start, span_end, placeholder))
+            if span_end + window_start <= start:
+                shift += len(placeholder) - (span_end - span_start)
+        secret_scan = scan
+        for span_start, span_end, placeholder in sorted(
+            numbered_scan, key=lambda item: item[0], reverse=True
+        ):
+            secret_scan = secret_scan[:span_start] + placeholder + secret_scan[span_end:]
+        release_start = (start - window_start) + shift
+        release_end = release_start + len(secret_release)
+        pii_spans: list[tuple[int, int, str]] = []
+        for span_start, span_end, label, _matched in _pii_spans(
+            secret_scan, self.allow, self.deny, self.stage
+        ):
+            if span_start >= release_start and span_end <= release_end:
+                pii_spans.append((span_start - release_start, span_end - release_start, label))
+        return _apply_spans(secret_release, pii_spans, pii_counts)
