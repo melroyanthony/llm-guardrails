@@ -190,3 +190,55 @@ def test_unix_timestamp_is_not_a_phone() -> None:
         redacted, mapping = redactor.redact(f"Seen at {value}.")
         assert redacted == f"Seen at {value}."
         assert mapping == {}
+
+
+def test_lowercase_irish_iban_is_redacted() -> None:
+    valid = _irish_iban().lower()
+    redacted, mapping = PIIRedactor().redact(f"Account {valid}.")
+    assert valid not in redacted
+    assert mapping["<<IBAN_1>>"] == valid
+
+
+def test_irish_phone_accepts_optional_trunk_zero() -> None:
+    phone = "+353 (0)85 " + _digits(1234567, 7)
+    redacted, mapping = PIIRedactor().redact(f"Call {phone} please.")
+    assert phone not in redacted
+    assert any(label.startswith("<<PHONE_") for label in mapping)
+
+
+def test_placeholder_index_rejects_unicode_digits() -> None:
+    from llm_guardrails.pii_redactor import _placeholder_index
+
+    assert _placeholder_index("<<EMAIL_²>>") is None
+    assert _placeholder_index("<<EMAIL_2>>") == ("EMAIL", 2)
+
+
+def test_ml_path_reuses_ner_name_across_turns(monkeypatch: pytest.MonkeyPatch) -> None:
+    name = "Ada Lovelace"
+
+    class _NameStage:
+        def person_spans(self, text: str) -> list[tuple[int, int, str]]:
+            spans: list[tuple[int, int, str]] = []
+            start = 0
+            while True:
+                found = text.find(name, start)
+                if found < 0:
+                    return spans
+                spans.append((found, found + len(name), name))
+                start = found + len(name)
+
+    monkeypatch.setattr("llm_guardrails.pii_ml.load_stage", lambda path: _NameStage())
+    guard = PiiGuard(use_ml=True, model_path="preseeded")
+    context = GuardContext()
+    first = guard.check(f"Guest {name} arrived.", context=context)
+    second = guard.check(f"Again {name}.", context=context)
+    assert first.text == "Guest <<NAME_1>> arrived."
+    assert second.text == "Again <<NAME_1>>."
+    assert context.pii_mapping == {"<<NAME_1>>": name}
+
+
+def test_angle_prefixed_pii_round_trips() -> None:
+    redactor = PIIRedactor()
+    for text in ("<::", "::", "foo::bar", "<alice@example.com", "<555-123-4567"):
+        redacted, mapping = redactor.redact(text)
+        assert redactor.restore(redacted, mapping) == text

@@ -194,7 +194,7 @@ def _placeholder_index(placeholder: str) -> tuple[str, int] | None:
         return None
     inner = placeholder[2:-2]
     label, separator, number = inner.rpartition("_")
-    if not separator or not number.isdigit():
+    if not separator or not number.isascii() or not number.isdigit():
         return None
     return label, int(number)
 
