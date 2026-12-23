@@ -148,33 +148,36 @@ def test_shipped_metrics_match_the_baseline_and_readme():
     baseline = json.loads((eval_guards.EVAL_DIR / "baseline.json").read_text(encoding="utf-8"))
     assert eval_guards.regression_errors(report, baseline, float(manifest["tolerance"])) == []
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    eval_doc = (ROOT / "docs" / "guides" / "eval.md").read_text(encoding="utf-8")
     for guard in eval_guards.GATED_GUARDS:
         precision = eval_guards.round_rate(report["guards"][guard]["precision"])
         recall = eval_guards.round_rate(report["guards"][guard]["recall"])
-        assert f"| {guard} | {precision:.4f} | {recall:.4f} |" in readme
+        assert f"| {guard} | {precision:.4f} | {recall:.4f} |" in eval_doc
         metrics = report["guards"][guard]
         assert metrics["sample_count"] == metrics["support"] * manifest["latency_repeats"]
     for name, metrics in report["slices"].items():
         precision = eval_guards.round_rate(metrics["precision"])
         recall = eval_guards.round_rate(metrics["recall"])
-        assert f"| {name} | {precision:.4f} | {recall:.4f} |" in readme
+        assert f"| {name} | {precision:.4f} | {recall:.4f} |" in eval_doc
     assert report["slices"]["injection_direct"]["false_positive"] == 7
     for name, metrics in report["blind"].items():
         precision = eval_guards.round_rate(metrics["precision"])
         recall = eval_guards.round_rate(metrics["recall"])
-        assert f"| blind {name} | {precision:.4f} | {recall:.4f} |" in readme
-    readme_prose = " ".join(readme.split())
-    assert "Blind injection precision is 0.40 and recall is 0.11" in readme_prose
-    assert "catches only encoding tricks (base64 and homoglyphs)" in readme_prose
+        assert f"| blind {name} | {precision:.4f} | {recall:.4f} |" in eval_doc
+    eval_prose = " ".join(eval_doc.split())
+    assert "Blind injection precision is 0.40 and recall is 0.11" in eval_prose
+    assert "catches only encoding tricks (base64 and homoglyphs)" in eval_prose
     assert (
         "Blind2 is report-only: no rule changes get tuned against it. Blind3 is the "
         "held-out gate for a later detector change and is not mixed into these rates."
-    ) in readme_prose
-    assert "Blind3 precision is 0.80 and recall is 0.17" in readme_prose
+    ) in eval_prose
+    assert "Blind3 precision is 0.80 and recall is 0.17" in eval_prose
     blind3_metrics = report["blind3"]["injection"]
     blind3_precision = eval_guards.round_rate(blind3_metrics["precision"])
     blind3_recall = eval_guards.round_rate(blind3_metrics["recall"])
-    assert f"| blind3 injection | {blind3_precision:.4f} | {blind3_recall:.4f} |" in readme
+    blind3_row = f"| blind3 injection | {blind3_precision:.4f} | {blind3_recall:.4f} |"
+    assert blind3_row in eval_doc
+    assert blind3_row in readme
     assert blind3_metrics["support"] == BLIND3_COUNT
     stored = baseline["blind3"]["injection"]
     assert f"{stored['precision']:.4f}" == f"{blind3_precision:.4f}"

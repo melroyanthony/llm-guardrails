@@ -30,7 +30,7 @@ The public import is `llm_guardrails`. These are the entry points. Behaviour tha
 | `BiasScorer` | `score` returns a score and flags |
 | `OutputValidator` | `validate(text, rules)` checks max length, a top-level JSON `type` and `required`, and keywords |
 
-Each call has an `_async` variant, and all but `detect` have `_batch`.
+Each call has an `_async` variant, and all but `detect` have `_batch`. Each `_core` call copies its inputs and detaches from the interpreter with `Python::detach` before the pure functions run. The batch entry points are `pii_redact_batch`, `pii_restore_batch`, `injection_score_batch`, `injection_candidate_score_batch`, `injection_analyse_batch`, `bias_score_batch`, and `output_validate_batch`. `PIIRedactor`, `InjectionDetector`, `BiasScorer`, and `OutputValidator` expose those as `redact_batch`, `restore_batch`, `score_batch`, `analyse_batch`, and `validate_batch`.
 
 ## Registry
 

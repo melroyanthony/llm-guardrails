@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Documentation
+
+* docs(readme): streamline the README and move the detailed tables to the docs site
+
 ## [0.8.1](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.8.1) (2026-12-23)
 
 ### Tests

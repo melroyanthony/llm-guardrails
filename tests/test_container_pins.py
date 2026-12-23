@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DOCKERFILE = (ROOT / "Dockerfile").read_text(encoding="utf-8")
 SECURITY = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
-README = (ROOT / "README.md").read_text(encoding="utf-8")
+DEMO = (ROOT / "docs" / "demo.md").read_text(encoding="utf-8")
 VERIFIER = ROOT / "scripts" / "verify_rustup_init.sh"
 
 PYTHON_PIN = re.compile(r"python:3\.14-slim@sha256:[0-9a-f]{64}")
@@ -54,11 +54,11 @@ def test_rustup_installer_is_checksum_verified_and_channel_stays_stable():
 
 
 def test_readme_documents_digest_updates_and_installer_refresh():
-    assert "Dependabot" in README
-    assert "docker" in README
-    assert "python:3.14-slim" in README
-    assert "3.15" in README
-    assert RUSTUP_VERSION in README
+    assert "Dependabot" in DEMO
+    assert "docker" in DEMO
+    assert "python:3.14-slim" in DEMO
+    assert "3.15" in DEMO
+    assert RUSTUP_VERSION in DEMO
 
 
 def test_dependabot_ignores_python_3_15_and_newer():

@@ -229,7 +229,7 @@ def guard_context(
     ``InjectionDetector.analyse`` returns. ``blocked`` is true when any item
     is at or above ``threshold`` (default ``0.5``). This does not add rules.
     The same misses that apply to a user prompt apply to a document or a
-    tool result. See the blind injection numbers in the README.
+    tool result. See the blind injection numbers on the eval guide.
     """
     threshold = _require_threshold(threshold)
     if isinstance(items, (str, bytes)) or not isinstance(items, Sequence):
