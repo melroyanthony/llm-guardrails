@@ -30,7 +30,7 @@ class Links(HTMLParser):
 
 def main() -> None:
     if not SITE.is_dir():
-        raise SystemExit("site/ is missing; run mkdocs build --strict first")
+        raise SystemExit("site/ is missing; run zensical build --clean --strict first")
     index = (SITE / "index.html").read_text(encoding="utf-8")
     if "pip install ferroguard" not in index:
         raise SystemExit("homepage is missing the install command")

@@ -75,7 +75,11 @@ Full tables, blind2, and the authoring notes are on the [eval guide](https://mel
 
 ## 🧩 How the pieces fit
 
-The FastAPI demo calls `GuardrailsPipeline`, the Python guards call `llm_guardrails._core`, and the rendered diagrams are on the [guards guide](https://melroyanthony.github.io/llm-guardrails/guides/guards/).
+The FastAPI demo calls `GuardrailsPipeline`, and the Python guards call `llm_guardrails._core`.
+
+![Ferroguard pipeline](https://melroyanthony.github.io/llm-guardrails/assets/pipeline.svg)
+
+The same diagram and the call sequence are on the [guards guide](https://melroyanthony.github.io/llm-guardrails/guides/guards/).
 
 ## 📚 Documentation
 

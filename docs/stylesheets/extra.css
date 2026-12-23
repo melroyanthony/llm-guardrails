@@ -15,7 +15,7 @@
   --fg-ink: #1b1f24;
   --fg-muted: #515c64;
   --fg-line: #d5dce1;
-  --fg-code-bg: #f7f8f9;
+  --fg-code-bg: #e7eef1;
   --fg-header: #1b1f24;
   --fg-header-fg: #f4f6f7;
   --fg-link: #245e78;
@@ -31,6 +31,9 @@
   --md-primary-fg-color: var(--fg-header);
   --md-accent-fg-color: var(--fg-focus);
   --md-typeset-a-color: var(--fg-link);
+  --md-code-bg-color: var(--fg-code-bg);
+  --md-text-font: "Inter", "Liberation Sans", system-ui, sans-serif;
+  --md-code-font: "JetBrains Mono", "Liberation Mono", ui-monospace, monospace;
 }
 
 [data-md-color-scheme="slate"] {
@@ -53,6 +56,7 @@
   --md-primary-fg-color: var(--fg-header);
   --md-accent-fg-color: var(--fg-focus);
   --md-typeset-a-color: var(--fg-link);
+  --md-code-bg-color: var(--fg-code-bg);
 }
 
 @font-face {
@@ -63,25 +67,42 @@
   font-display: swap;
 }
 
+@font-face {
+  font-family: "Inter";
+  src: url("../assets/fonts/inter/InterVariable.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("../assets/fonts/jetbrains-mono/JetBrainsMono[wght].ttf") format("truetype");
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+}
+
 body {
   background-color: var(--fg-paper);
-  font-family: "DejaVu Sans", "Liberation Sans", system-ui, sans-serif;
+  color: var(--fg-ink);
+  font-family: var(--md-text-font);
   font-weight: 400;
 }
 
 .md-header,
 .md-tabs,
 .md-typeset {
-  font-family: "DejaVu Sans", "Liberation Sans", system-ui, sans-serif;
+  font-family: var(--md-text-font);
 }
 
 .md-grid {
-  max-width: 52rem;
+  max-width: 72rem;
 }
 
 .md-typeset {
   font-size: 1.02rem;
-  line-height: 1.75;
+  line-height: 1.7;
 }
 
 .md-typeset h1,
@@ -91,20 +112,14 @@ body {
 }
 
 .md-typeset h1 {
-  margin: 1.5rem 0 1.5rem;
-  font-family: "Libre Baskerville", "Liberation Serif", "DejaVu Serif", serif;
-  font-weight: 400;
+  margin: 1.25rem 0 1.25rem;
+  font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.2;
 }
 
 .md-typeset h2 {
-  margin-top: 2.75rem;
-}
-
-.md-typeset p,
-.md-typeset li {
-  max-width: 40rem;
+  margin-top: 2.5rem;
 }
 
 .md-typeset a {
@@ -113,10 +128,6 @@ body {
 
 .md-typeset a:hover {
   color: var(--fg-link-hover);
-}
-
-.md-typeset .highlight {
-  margin: 2.25rem 0;
 }
 
 .md-header {
@@ -134,19 +145,31 @@ body {
   background-color: var(--fg-header);
 }
 
-.md-code__button {
+.md-tabs__link:hover,
+.md-tabs__item--active .md-tabs__link {
+  color: var(--fg-header-fg);
+}
+
+.md-code__button,
+.md-clipboard {
   color: var(--fg-button-fg);
   background-color: var(--fg-button-bg);
 }
 
-.md-code__button:hover {
+.md-code__button:hover,
+.md-clipboard:hover {
   color: var(--fg-button-fg-hover);
   background-color: var(--fg-button-bg-hover);
 }
 
 .md-code__button:focus-visible,
 .md-clipboard:focus-visible,
-.md-typeset a:focus-visible {
+.md-typeset a:focus-visible,
+.md-nav__link:focus-visible,
+.tabbed-labels > label:focus-visible,
+.tabbed-set > input:nth-of-type(1):focus-visible ~ .tabbed-labels > label:nth-of-type(1),
+.tabbed-set > input:nth-of-type(2):focus-visible ~ .tabbed-labels > label:nth-of-type(2),
+.tabbed-set > input:nth-of-type(3):focus-visible ~ .tabbed-labels > label:nth-of-type(3) {
   outline: 2px solid var(--fg-focus);
   outline-offset: 3px;
 }
@@ -161,7 +184,7 @@ body {
 .md-typeset pre,
 .md-typeset .highlight,
 .md-typeset kbd {
-  font-family: "DejaVu Sans Mono", "Liberation Mono", ui-monospace, monospace;
+  font-family: var(--md-code-font);
 }
 
 .md-typeset pre,
@@ -170,7 +193,76 @@ body {
   max-width: 100%;
 }
 
+.md-typeset .highlight,
+.md-typeset pre > code {
+  background-color: var(--fg-code-bg);
+  border: 1px solid var(--fg-line);
+}
+
+.md-typeset .highlight pre > code {
+  border: 0;
+  background: transparent;
+}
+
+.md-typeset p,
+.md-typeset li {
+  max-width: 45rem;
+}
+
+.md-typeset .tabbed-labels > label:hover,
+.md-typeset .tabbed-set > input:checked + label {
+  color: var(--fg-ink);
+}
+
 .md-main__inner {
   margin-top: 1.25rem;
   margin-bottom: 4.5rem;
+}
+
+.md-typeset .mermaid {
+  overflow-x: auto;
+  margin: 1.5rem 0;
+}
+
+.md-typeset .mermaid svg {
+  display: block;
+  width: 100%;
+  min-width: 46rem;
+  height: auto;
+}
+
+.md-typeset img[src$="pipeline.svg"] {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+[data-md-color-scheme="slate"] .md-typeset .mermaid .messageLine0,
+[data-md-color-scheme="slate"] .md-typeset .mermaid .messageLine1,
+[data-md-color-scheme="slate"] .md-typeset .mermaid .actor-line,
+[data-md-color-scheme="slate"] .md-typeset .mermaid .loopLine {
+  stroke: #f3f5f6 !important;
+}
+
+[data-md-color-scheme="slate"] .md-typeset .mermaid .note {
+  fill: #1a1f24 !important;
+  stroke: #c3cbcf !important;
+}
+
+[data-md-color-scheme="slate"] .md-typeset .mermaid .noteText,
+[data-md-color-scheme="slate"] .md-typeset .mermaid .messageText,
+[data-md-color-scheme="slate"] .md-typeset .mermaid .labelText,
+[data-md-color-scheme="slate"] .md-typeset .mermaid text {
+  fill: #f3f5f6 !important;
+}
+
+[data-md-color-scheme="slate"] .md-typeset .mermaid .labelBox,
+[data-md-color-scheme="slate"] .md-typeset .mermaid .actor {
+  fill: #1a1f24 !important;
+  stroke: #62aed0 !important;
+}
+
+.md-typeset .mermaid .labelBox,
+.md-typeset .mermaid .note {
+  fill-opacity: 1;
 }

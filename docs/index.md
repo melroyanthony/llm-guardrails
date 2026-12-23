@@ -1,3 +1,8 @@
+---
+hide:
+  - navigation
+---
+
 # Check a prompt before you send it.
 
 Ferroguard redacts PII and secrets, scores prompt injection, and can gate a tool or MCP call. It also checks model output. The checks run locally. The library does not call a model.

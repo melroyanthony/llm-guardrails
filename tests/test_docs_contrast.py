@@ -116,6 +116,19 @@ def test_text_buttons_and_focus_meet_contrast_on_their_backgrounds():
     assert "fg-features" not in CSS
     assert "grid-template-columns" not in CSS
     assert "color: var(--fg-ink)" in CSS
+    assert _contrast(LIGHT["--fg-focus-header"], LIGHT["--fg-header"]) >= 3
+    assert _contrast(DARK["--fg-focus-header"], DARK["--fg-header"]) >= 3
+    assert _contrast(LIGHT["--fg-focus"], LIGHT["--fg-code-bg"]) >= 3
+    assert _contrast(DARK["--fg-focus"], DARK["--fg-code-bg"]) >= 3
+    assert _contrast(LIGHT["--fg-ink"], LIGHT["--fg-code-bg"]) >= 4.5
+    assert _contrast(DARK["--fg-ink"], DARK["--fg-code-bg"]) >= 4.5
+    assert ".md-tabs__link:focus-visible" in CSS
+    assert ".md-clipboard:focus-visible" in CSS
+    assert ".tabbed-labels > label:focus-visible" in CSS
+    assert ".tabbed-set > input:nth-of-type(1):focus-visible" in CSS
+    assert ".md-tabs__link:hover" in CSS
+    assert ".md-clipboard:hover" in CSS
+    assert ".tabbed-labels > label:hover" in CSS
 
 
 def test_example_swatches_and_false_formula_are_not_the_brand():
