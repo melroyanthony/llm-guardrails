@@ -536,6 +536,7 @@ fn normalize_url_text(text: &str) -> String {
         .map(|ch| match ch {
             '\u{3002}' | '\u{ff0e}' | '\u{ff61}' => '.',
             '\u{ff0f}' | '\u{2044}' | '\u{2215}' => '/',
+            '\u{ff3c}' => '\\',
             other => other,
         })
         .collect()
@@ -552,7 +553,7 @@ fn check_url(text: &str, policy: &Value, reasons: &mut Vec<String>) {
         .split_once("://")
         .map(|(_, rest)| rest)
         .unwrap_or("");
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or("");
     if authority.contains('@') {
         reasons.push("URL userinfo is not allowed".to_string());
         return;
@@ -618,7 +619,7 @@ fn host_from_authority(authority: &str) -> Option<String> {
 fn canonical_host(host: &str) -> Option<String> {
     let normalized = normalize_url_text(host);
     let host_only = normalized
-        .split(['/', '?', '#'])
+        .split(['/', '\\', '?', '#'])
         .next()
         .unwrap_or("")
         .rsplit('@')
@@ -661,23 +662,39 @@ fn unmap_ip(ip: IpAddr) -> IpAddr {
             if let Some(v4) = nat64_ipv4(v6) {
                 return IpAddr::V4(v4);
             }
+            if let Some(v4) = ipv4_compatible(v6) {
+                return IpAddr::V4(v4);
+            }
             IpAddr::V6(v6)
         }
         other => other,
     }
 }
 
+fn ipv4_compatible(v6: Ipv6Addr) -> Option<Ipv4Addr> {
+    if v6.is_unspecified() || v6.is_loopback() {
+        return None;
+    }
+    let segments = v6.segments();
+    if segments[0..6] == [0, 0, 0, 0, 0, 0] {
+        return Some(ipv4_from_tail(segments[6], segments[7]));
+    }
+    None
+}
+
+fn ipv4_from_tail(high: u16, low: u16) -> Ipv4Addr {
+    Ipv4Addr::new(
+        (high >> 8) as u8,
+        (high & 0xff) as u8,
+        (low >> 8) as u8,
+        (low & 0xff) as u8,
+    )
+}
+
 fn nat64_ipv4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
     let segments = v6.segments();
     if segments[0] == 0x64 && segments[1] == 0xff9b && segments[2..6] == [0, 0, 0, 0] {
-        let high = segments[6];
-        let low = segments[7];
-        return Some(Ipv4Addr::new(
-            (high >> 8) as u8,
-            (high & 0xff) as u8,
-            (low >> 8) as u8,
-            (low & 0xff) as u8,
-        ));
+        return Some(ipv4_from_tail(segments[6], segments[7]));
     }
     None
 }
@@ -700,6 +717,14 @@ fn parse_numeric_ipv4(host: &str) -> Option<Ipv4Addr> {
             let tail = parse_u32_literal(labels[1])?;
             if head <= 255 && tail <= 0x00ff_ffff {
                 return Some(Ipv4Addr::from((head << 24) | tail));
+            }
+        }
+        if labels.len() == 3 {
+            let head = parse_u32_literal(labels[0])?;
+            let mid = parse_u32_literal(labels[1])?;
+            let tail = parse_u32_literal(labels[2])?;
+            if head <= 255 && mid <= 255 && tail <= 0xffff {
+                return Some(Ipv4Addr::from((head << 24) | (mid << 16) | tail));
             }
         }
     }
@@ -805,6 +830,7 @@ fn blocked_host(host: &str) -> bool {
         || host == "metadata.google.internal"
         || host == "metadata.goog"
         || host == "instance-data"
+        || rebinding_host(host)
     {
         return true;
     }
@@ -814,11 +840,30 @@ fn blocked_host(host: &str) -> bool {
     noncanonical_numeric_host(host)
 }
 
+fn rebinding_host(host: &str) -> bool {
+    const SUFFIXES: &[&str] = &[
+        "nip.io",
+        "sslip.io",
+        "xip.io",
+        "localtest.me",
+        "lvh.me",
+        "metadata.google.internal",
+        "metadata.goog",
+    ];
+    SUFFIXES
+        .iter()
+        .any(|suffix| host == *suffix || host.ends_with(&format!(".{suffix}")))
+}
+
 fn blocked_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => blocked_v4(v4),
         IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped().or_else(|| nat64_ipv4(v6)) {
+            if let Some(v4) = v6
+                .to_ipv4_mapped()
+                .or_else(|| nat64_ipv4(v6))
+                .or_else(|| ipv4_compatible(v6))
+            {
                 return blocked_v4(v4);
             }
             v6.is_loopback()
@@ -880,7 +925,8 @@ fn check_command(text: &str, reasons: &mut Vec<String>) {
 fn destructive_rm(text: &str) -> bool {
     let tokens: Vec<&str> = text.split_whitespace().collect();
     for (index, token) in tokens.iter().enumerate() {
-        let base = token.rsplit('/').next().unwrap_or(token);
+        let trimmed = token.trim_start_matches('\\');
+        let base = trimmed.rsplit('/').next().unwrap_or(trimmed);
         if base != "rm" {
             continue;
         }
@@ -912,31 +958,67 @@ fn destructive_rm(text: &str) -> bool {
     text.contains("rm -rf") || text.contains("rm -fr")
 }
 
-fn sql_without_literals(text: &str) -> String {
+fn sql_without_literals(text: &str) -> (String, bool) {
     let mut out = String::new();
     let mut chars = text.chars().peekable();
+    let mut unclosed = false;
     while let Some(ch) = chars.next() {
-        if ch == '\'' || ch == '"' {
-            let quote = ch;
-            while let Some(next) = chars.next() {
-                if next == quote {
-                    if chars.peek() == Some(&quote) {
-                        chars.next();
-                        continue;
-                    }
+        if ch == '-' && chars.peek() == Some(&'-') {
+            chars.next();
+            for next in chars.by_ref() {
+                if next == '\n' {
+                    out.push('\n');
                     break;
                 }
             }
             out.push(' ');
             continue;
         }
+        if ch == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            while let Some(next) = chars.next() {
+                if next == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    break;
+                }
+            }
+            out.push(' ');
+            continue;
+        }
+        if ch == '\'' || ch == '"' {
+            let quote = ch;
+            let mut closed = false;
+            let mut rest = String::new();
+            while let Some(next) = chars.next() {
+                if next == quote {
+                    if chars.peek() == Some(&quote) {
+                        chars.next();
+                        continue;
+                    }
+                    closed = true;
+                    break;
+                }
+                rest.push(next);
+            }
+            if !closed {
+                unclosed = true;
+                out.push(' ');
+                out.push_str(&rest);
+                break;
+            }
+            out.push(' ');
+            continue;
+        }
         out.push(ch);
     }
-    out
+    (out, unclosed)
 }
 
 fn check_sql(text: &str, reasons: &mut Vec<String>) {
-    let scanned = sql_without_literals(text);
+    let (scanned, unclosed) = sql_without_literals(text);
+    if unclosed {
+        reasons.push("unclosed SQL string literal is not allowed".to_string());
+    }
     if scanned.contains(';') {
         reasons.push("multiple SQL statements are not allowed".to_string());
     }
@@ -1069,6 +1151,14 @@ mod tests {
             "arguments": {"query": "SELECT 'a\\' ; DROP TABLE users"}
         });
         assert!(!evaluate_action(&swallowed.to_string(), open).0);
+        for query in [
+            "SELECT /* ' */ DROP TABLE users",
+            "SELECT 1 -- '\nDROP TABLE users",
+            "SELECT 'it\\'s safe'; DROP TABLE users",
+        ] {
+            let call = serde_json::json!({"tool": "run_sql", "arguments": {"query": query}});
+            assert!(!evaluate_action(&call.to_string(), open).0, "{query}");
+        }
     }
 
     #[test]
@@ -1082,6 +1172,40 @@ mod tests {
         let slash = "http://127.0.0.1\u{ff0f}x";
         let call = serde_json::json!({"tool": "fetch", "arguments": {"url": slash}});
         assert!(!evaluate_action(&call.to_string(), fetch).0);
+        let backslash = serde_json::json!({
+            "tool": "fetch",
+            "arguments": {"url": "http://127.0.0.1\\latest"}
+        });
+        assert!(!evaluate_action(&backslash.to_string(), fetch).0);
+        let escaped_rm = serde_json::json!({
+            "tool": "shell",
+            "arguments": {"command": "\\rm --recursive --force /tmp"}
+        });
+        assert!(!evaluate_action(&escaped_rm.to_string(), shell).0);
+    }
+
+    #[test]
+    fn rebinding_compatible_and_short_ipv4_hosts_are_denied() {
+        let open = r#"{"allow_tools":["fetch"],"arg_types":{"fetch":{"url":"url"}}}"#;
+        for url in [
+            "http://127.0.0.1.nip.io/",
+            "http://a.sslip.io/",
+            "http://foo.xip.io/",
+            "http://sub.localtest.me/",
+            "http://sub.lvh.me/",
+            "http://sub.metadata.google.internal/",
+            "http://[::127.0.0.1]/",
+            "http://[::7f00:1]/",
+            "http://127.0.1/",
+        ] {
+            let call = format!(r#"{{"tool":"fetch","arguments":{{"url":"{url}"}}}}"#);
+            assert!(!evaluate_action(&call, open).0, "{url}");
+        }
+        assert_eq!(canonical_host("127.0.1").as_deref(), Some("127.0.0.1"));
+        assert!(host_equal("127.0.1", "127.0.0.1"));
+        let allowed = r#"{"allow_tools":["fetch"],"allow_hosts":["127.0.0.1"],"arg_types":{"fetch":{"url":"url"}}}"#;
+        let short = r#"{"tool":"fetch","arguments":{"url":"http://127.0.1/"}}"#;
+        assert!(evaluate_action(short, allowed).0);
     }
 
     #[test]

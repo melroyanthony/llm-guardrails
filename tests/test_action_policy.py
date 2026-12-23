@@ -328,8 +328,39 @@ def test_ssrf_aliases_and_quoted_sql_literals():
     assert quoted.allowed is True
     assert doubled.allowed is True
     assert swallowed.allowed is False
+    for query in [
+        "SELECT /* ' */ DROP TABLE users",
+        "SELECT 1 -- '\nDROP TABLE users",
+        "SELECT 'it\\'s safe'; DROP TABLE users",
+    ]:
+        decision = sql.guard_action({"tool": "run_sql", "arguments": {"query": query}})
+        assert decision.allowed is False, query
     slash = fetch.guard_action({"tool": "fetch", "arguments": {"url": "http://127.0.0.1\uff0fx"}})
+    backslash = fetch.guard_action(
+        {"tool": "fetch", "arguments": {"url": "http://127.0.0.1\\latest"}}
+    )
     assert slash.allowed is False
+    assert backslash.allowed is False
+    for url in [
+        "http://127.0.0.1.nip.io/",
+        "http://a.sslip.io/",
+        "http://foo.xip.io/",
+        "http://sub.localtest.me/",
+        "http://sub.lvh.me/",
+        "http://sub.metadata.google.internal/",
+        "http://[::127.0.0.1]/",
+        "http://[::7f00:1]/",
+        "http://127.0.1/",
+    ]:
+        assert fetch.guard_action({"tool": "fetch", "arguments": {"url": url}}).allowed is False
+    matched_short = GuardrailsPipeline(
+        action_policy=ActionPolicy(
+            allow_tools=["fetch"],
+            allow_hosts=["127.0.0.1"],
+            arg_types={"fetch": {"url": "url"}},
+        )
+    ).guard_action({"tool": "fetch", "arguments": {"url": "http://127.0.1/"}})
+    assert matched_short.allowed is True
 
 
 def test_path_qualified_and_prefixed_rm_are_denied():
@@ -339,7 +370,11 @@ def test_path_qualified_and_prefixed_rm_are_denied():
             arg_types={"shell": {"command": "command"}},
         )
     )
-    for command in ["/bin/rm --recursive --force /tmp", "sudo rm -r -f /tmp"]:
+    for command in [
+        "/bin/rm --recursive --force /tmp",
+        "sudo rm -r -f /tmp",
+        "\\rm --recursive --force /tmp",
+    ]:
         decision = pipeline.guard_action({"tool": "shell", "arguments": {"command": command}})
         assert decision.allowed is False, command
 
