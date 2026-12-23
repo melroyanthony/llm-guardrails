@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.8.4](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.8.4) (2026-12-23)
+
+### Documentation
+
+* docs(pages): migrate to Zensical modern theme and pipeline SVG
+
 ## [0.8.3](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.8.3) (2026-12-23)
 
 ### Documentation
