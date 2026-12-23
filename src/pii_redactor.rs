@@ -425,12 +425,430 @@ pub fn pii_redact_batch(
 }
 
 /// Restore original PII values from a mapping produced by `pii_redact`.
+///
+/// The scan is single-pass: a restored value is not scanned again, so a
+/// value that contains another placeholder token is left as written.
+/// Placeholders inside URLs, scheme-less links, relative query paths,
+/// Markdown links or images, Markdown reference definitions, and HTML
+/// attribute values stay unrestored.
 pub fn pii_restore(text: &str, mapping: &HashMap<String, String>) -> String {
-    let mut result = text.to_string();
-    for (placeholder, original) in mapping {
-        result = result.replace(placeholder.as_str(), original.as_str());
+    let flags = placeholder_block_flags(text);
+    let mut flag_index = 0;
+    let mut result = String::with_capacity(text.len());
+    let mut cursor = 0;
+    while let Some(relative) = text[cursor..].find("<<") {
+        let start = cursor + relative;
+        result.push_str(&text[cursor..start]);
+        let Some(close) = text[start + 2..].find(">>") else {
+            result.push_str(&text[start..]);
+            return result;
+        };
+        let end = start + 2 + close + 2;
+        let placeholder = &text[start..end];
+        let blocked = flags.get(flag_index).copied().unwrap_or(false);
+        flag_index += 1;
+        match mapping.get(placeholder) {
+            Some(original) if !blocked => result.push_str(original),
+            _ => result.push_str(placeholder),
+        }
+        cursor = end;
     }
+    result.push_str(&text[cursor..]);
     result
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HtmlScan {
+    Outside,
+    InTag,
+    AfterEq,
+    Quoted(u8),
+    Unquoted,
+}
+
+impl HtmlScan {
+    fn blocks_restore(self) -> bool {
+        matches!(self, Self::AfterEq | Self::Quoted(_) | Self::Unquoted)
+    }
+}
+
+fn placeholder_block_flags(text: &str) -> Vec<bool> {
+    let bytes = text.as_bytes();
+    let ref_ranges = reference_definition_block_ranges(text);
+    let mut range_index = 0;
+    let mut flags = Vec::new();
+    let mut html = HtmlScan::Outside;
+    let mut md_depth = 0i32;
+    let mut token_start = 0usize;
+    let mut token_blocked = false;
+    let mut slash_run = 0usize;
+    let mut index = 0usize;
+
+    while index < bytes.len() {
+        if bytes[index] == b'<' && index + 1 < bytes.len() && bytes[index + 1] == b'<' {
+            if let Some(close) = text[index + 2..].find(">>") {
+                let end = index + 2 + close + 2;
+                while range_index < ref_ranges.len() && ref_ranges[range_index].1 <= index {
+                    range_index += 1;
+                }
+                let in_ref = range_index < ref_ranges.len()
+                    && index >= ref_ranges[range_index].0
+                    && index < ref_ranges[range_index].1;
+                let prefix = &text[token_start..index];
+                if url_prefix_blocks(prefix) {
+                    token_blocked = true;
+                }
+                flags.push(html.blocks_restore() || md_depth > 0 || in_ref || token_blocked);
+                index = end;
+                slash_run = 0;
+                continue;
+            }
+        }
+
+        let byte = bytes[index];
+        let escaped = slash_run % 2 == 1;
+        html = next_html_state(html, bytes, index);
+        md_depth = next_markdown_depth(md_depth, bytes, index, escaped);
+        if is_token_break(byte) && !(escaped && byte == b')') {
+            token_start = index + 1;
+            token_blocked = false;
+        }
+        if byte == b'\\' {
+            slash_run += 1;
+        } else {
+            slash_run = 0;
+        }
+        index += 1;
+    }
+    flags
+}
+
+fn next_html_state(state: HtmlScan, bytes: &[u8], index: usize) -> HtmlScan {
+    let byte = bytes[index];
+    match state {
+        HtmlScan::Outside => {
+            if byte == b'<' && index + 1 < bytes.len() {
+                let next = bytes[index + 1];
+                if next != b'<' && (next.is_ascii_alphabetic() || next == b'/' || next == b'!') {
+                    return HtmlScan::InTag;
+                }
+            }
+            HtmlScan::Outside
+        }
+        HtmlScan::InTag => {
+            if byte == b'>' {
+                HtmlScan::Outside
+            } else if byte == b'=' {
+                HtmlScan::AfterEq
+            } else if byte == b'"' || byte == b'\'' {
+                HtmlScan::Quoted(byte)
+            } else {
+                HtmlScan::InTag
+            }
+        }
+        HtmlScan::AfterEq => {
+            if byte.is_ascii_whitespace() {
+                HtmlScan::AfterEq
+            } else if byte == b'"' || byte == b'\'' {
+                HtmlScan::Quoted(byte)
+            } else if byte == b'>' {
+                HtmlScan::Outside
+            } else {
+                HtmlScan::Unquoted
+            }
+        }
+        HtmlScan::Quoted(quote) => {
+            if byte == quote {
+                HtmlScan::InTag
+            } else {
+                HtmlScan::Quoted(quote)
+            }
+        }
+        HtmlScan::Unquoted => {
+            if byte == b'>' {
+                HtmlScan::Outside
+            } else if byte.is_ascii_whitespace() {
+                HtmlScan::InTag
+            } else {
+                HtmlScan::Unquoted
+            }
+        }
+    }
+}
+
+fn next_markdown_depth(depth: i32, bytes: &[u8], index: usize, escaped: bool) -> i32 {
+    if escaped && (bytes[index] == b'(' || bytes[index] == b')') {
+        return depth;
+    }
+    if depth > 0 {
+        if bytes[index] == b'(' {
+            depth + 1
+        } else if bytes[index] == b')' {
+            depth - 1
+        } else {
+            depth
+        }
+    } else if bytes[index] == b'(' && index > 0 && bytes[index - 1] == b']' {
+        1
+    } else {
+        0
+    }
+}
+
+fn is_token_break(byte: u8) -> bool {
+    byte.is_ascii_whitespace() || matches!(byte, b'<' | b'>' | b')' | b']')
+}
+
+fn url_prefix_blocks(prefix: &str) -> bool {
+    if prefix.is_empty() {
+        return false;
+    }
+    let lower = prefix.to_ascii_lowercase();
+    if lower.contains("://") || lower.contains("%3a%2f%2f") {
+        return true;
+    }
+    if has_blocked_scheme(&lower) {
+        return true;
+    }
+    if protocol_relative_link(&lower) || relative_query_path(&lower) {
+        return true;
+    }
+    scheme_less_link(&lower)
+}
+
+fn has_blocked_scheme(lower: &str) -> bool {
+    const SCHEMES: [&str; 12] = [
+        "mailto:",
+        "data:",
+        "ftp:",
+        "javascript:",
+        "vbscript:",
+        "tel:",
+        "sms:",
+        "blob:",
+        "about:",
+        "file:",
+        "http:",
+        "https:",
+    ];
+    SCHEMES.iter().any(|scheme| scheme_appears(lower, scheme))
+}
+
+fn scheme_appears(lower: &str, scheme: &str) -> bool {
+    let mut search = lower;
+    let mut offset = 0;
+    while let Some(found) = search.find(scheme) {
+        let at = offset + found;
+        if at == 0 || !lower.as_bytes()[at - 1].is_ascii_alphanumeric() {
+            return true;
+        }
+        let next = found + scheme.len();
+        offset += next;
+        search = &search[next..];
+    }
+    false
+}
+
+fn strip_leading_delimiters(token: &str) -> &str {
+    token.trim_start_matches(['"', '\'', '(', '['])
+}
+
+fn protocol_relative_link(token: &str) -> bool {
+    let token = strip_leading_delimiters(token);
+    let Some(rest) = token.strip_prefix("//") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    host_with_optional_port(host)
+}
+
+fn relative_query_path(token: &str) -> bool {
+    let token = strip_leading_delimiters(token);
+    token.starts_with('/') && !token.starts_with("//") && token.contains('?')
+}
+
+fn scheme_less_link(token: &str) -> bool {
+    let token = strip_leading_delimiters(token);
+    let hostport = token.split(['/', '?', '#']).next().unwrap_or(token);
+    let has_separator = token.contains('/') || token.contains('?') || token.contains('#');
+    has_separator && host_with_optional_port(hostport)
+}
+
+fn host_with_optional_port(hostport: &str) -> bool {
+    let host = if let Some((name, port)) = hostport.rsplit_once(':') {
+        if port.is_empty() || !port.bytes().all(|byte| byte.is_ascii_digit()) {
+            return false;
+        }
+        name
+    } else {
+        hostport
+    };
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    host.contains('.')
+        && host
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == '-')
+}
+
+fn reference_definition_block_ranges(text: &str) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let bytes = text.as_bytes();
+    let mut start = 0usize;
+    while start <= bytes.len() {
+        let mut end = start;
+        while end < bytes.len() && bytes[end] != b'\n' {
+            end += 1;
+        }
+        let mut line_end = end;
+        if line_end > start && bytes[line_end - 1] == b'\r' {
+            line_end -= 1;
+        }
+        if let Some(dest_at) = link_reference_destination_offset(&text[start..line_end]) {
+            ranges.push((start + dest_at, line_end));
+        }
+        if end >= bytes.len() {
+            break;
+        }
+        start = end + 1;
+    }
+    ranges
+}
+
+fn link_reference_destination_offset(line: &str) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut index = 0usize;
+    let mut indent = 0usize;
+    while index < bytes.len() && bytes[index] == b' ' && indent < 3 {
+        index += 1;
+        indent += 1;
+    }
+    if index < bytes.len() && bytes[index] == b' ' {
+        return None;
+    }
+    if index >= bytes.len() || bytes[index] != b'[' {
+        return None;
+    }
+    index += 1;
+    let label_start = index;
+    while index < bytes.len() && bytes[index] != b']' {
+        index += 1;
+    }
+    if index >= bytes.len() || index == label_start {
+        return None;
+    }
+    index += 1;
+    if index >= bytes.len() || bytes[index] != b':' {
+        return None;
+    }
+    index += 1;
+    while index < bytes.len() && (bytes[index] == b' ' || bytes[index] == b'\t') {
+        index += 1;
+    }
+    let dest_at = index;
+    let dest_end = parse_link_destination(line, dest_at)?;
+    index = dest_end;
+    while index < bytes.len() && (bytes[index] == b' ' || bytes[index] == b'\t') {
+        index += 1;
+    }
+    if index >= bytes.len() {
+        return Some(dest_at);
+    }
+    let title_end = parse_link_title(line, index)?;
+    index = title_end;
+    while index < bytes.len() && (bytes[index] == b' ' || bytes[index] == b'\t') {
+        index += 1;
+    }
+    if index == bytes.len() {
+        Some(dest_at)
+    } else {
+        None
+    }
+}
+
+fn parse_link_destination(line: &str, start: usize) -> Option<usize> {
+    let bytes = line.as_bytes();
+    if start >= bytes.len() {
+        return None;
+    }
+    if line[start..].starts_with("<<") {
+        let close = line[start + 2..].find(">>")?;
+        let end = start + 2 + close + 2;
+        if end == bytes.len() || bytes[end].is_ascii_whitespace() {
+            return Some(end);
+        }
+        return None;
+    }
+    if bytes[start] == b'<' {
+        let close = line[start + 1..].find('>')?;
+        return Some(start + 1 + close + 1);
+    }
+    let mut end = start;
+    while end < bytes.len() && !bytes[end].is_ascii_whitespace() {
+        end += 1;
+    }
+    if end == start {
+        return None;
+    }
+    if looks_like_link_destination(&line[start..end]) {
+        Some(end)
+    } else {
+        None
+    }
+}
+
+fn looks_like_link_destination(dest: &str) -> bool {
+    dest.starts_with('/')
+        || dest.starts_with('<')
+        || dest.starts_with("<<")
+        || url_prefix_blocks(dest)
+        || scheme_less_link(&dest.to_ascii_lowercase())
+        || relative_reference_destination(dest)
+}
+
+fn relative_reference_destination(dest: &str) -> bool {
+    let dest = strip_leading_delimiters(dest);
+    dest.contains('/') || dest.contains('?') || dest.contains('#')
+}
+
+fn parse_link_title(line: &str, start: usize) -> Option<usize> {
+    let bytes = line.as_bytes();
+    if start >= bytes.len() {
+        return None;
+    }
+    let opener = bytes[start];
+    let closer = match opener {
+        b'"' => b'"',
+        b'\'' => b'\'',
+        b'(' => b')',
+        _ => return None,
+    };
+    let mut index = start + 1;
+    while index < bytes.len() {
+        if bytes[index] == closer {
+            return Some(index + 1);
+        }
+        index += 1;
+    }
+    None
+}
+
+#[cfg(test)]
+fn restore_blocked_at(text: &str, start: usize) -> bool {
+    let flags = placeholder_block_flags(text);
+    let mut cursor = 0;
+    let mut flag_index = 0;
+    while let Some(relative) = text[cursor..].find("<<") {
+        let found = cursor + relative;
+        let Some(close) = text[found + 2..].find(">>") else {
+            break;
+        };
+        if found == start {
+            return flags.get(flag_index).copied().unwrap_or(false);
+        }
+        flag_index += 1;
+        cursor = found + 2 + close + 2;
+    }
+    false
 }
 
 pub fn redact_text_batch(
@@ -499,6 +917,157 @@ mod tests {
         let (redacted, mapping) = redact("SSN: 123-45-6789.");
         assert!(!redacted.contains("123-45-6789"));
         assert!(mapping.values().any(|v| v == "123-45-6789"));
+    }
+
+    fn sample_map() -> HashMap<String, String> {
+        HashMap::from([
+            ("<<EMAIL_1>>".to_string(), "alice@example.com".to_string()),
+            (
+                "<<EMAIL_2>>".to_string(),
+                "see <<EMAIL_1>> later".to_string(),
+            ),
+            ("<<PHONE_1>>".to_string(), "555-0100".to_string()),
+        ])
+    }
+
+    #[test]
+    fn restore_does_not_chain_a_placeholder_inside_a_value() {
+        let mapping = sample_map();
+        assert_eq!(
+            pii_restore("note <<EMAIL_2>>", &mapping),
+            "note see <<EMAIL_1>> later"
+        );
+    }
+
+    #[test]
+    fn restore_leaves_placeholders_in_urls_and_markup() {
+        let mapping = sample_map();
+        let blocked = [
+            "https://example.com/u/<<EMAIL_1>>",
+            "mailto:<<EMAIL_1>>",
+            "https%3A%2F%2Fexample.com%2F<<EMAIL_1>>",
+            "example.com/path?x=<<EMAIL_1>>",
+            "www.example.com/<<EMAIL_1>>",
+            "[mail](<<EMAIL_1>>)",
+            "![alt](https://cdn.example/<<EMAIL_1>>)",
+            "[ref]: https://example.com/<<EMAIL_1>>",
+            "[ref]: <<EMAIL_1>>",
+            "[ref]: example.com/<<EMAIL_1>>",
+            "[ref]: /path?e=<<EMAIL_1>>",
+            "[ref]: https://example.com \"<<EMAIL_1>>\"",
+            "[text](foo(1)/<<EMAIL_1>>)",
+            "[text](https://example.com/a_(b)/<<EMAIL_1>>)",
+            "<a href=\"<<EMAIL_1>>\">",
+            "<img src='<<EMAIL_1>>'>",
+            "<a href=<<EMAIL_1>>>",
+            "<img onerror=<<EMAIL_1>>>",
+            "<a title=\"hello <<EMAIL_1>>\">",
+            "<a onclick=\"alert('<<EMAIL_1>>')\">",
+            "<img src=\"/track/foo?bar=1&e=<<EMAIL_1>>\">",
+            "<a href=\"/redirect?to=<<EMAIL_1>>\">",
+            "//example.com/<<EMAIL_1>>",
+            "example.com:8080/path/<<EMAIL_1>>",
+            "tel:<<PHONE_1>>",
+            "javascript:alert('<<EMAIL_1>>')",
+            "/search?q=<<EMAIL_1>>",
+            "/redirect?to=<<EMAIL_1>>",
+            "https://example.com/<<EMAIL_1>>/<<EMAIL_2>>",
+            "https://example.com/?a=<<EMAIL_1>>&b=<<EMAIL_2>>",
+            "example.com/search?a=<<EMAIL_1>>&b=<<EMAIL_2>>",
+            "/redirect?a=<<EMAIL_1>>&b=<<EMAIL_2>>",
+            "//example.com/?a=<<EMAIL_1>>&b=<<EMAIL_2>>",
+            "javascript:f('<<EMAIL_1>>','<<EMAIL_2>>')",
+            "\"example.com/<<EMAIL_1>>\"",
+            "'//example.com/<<EMAIL_1>>'",
+            "(/search?q=<<EMAIL_1>>)",
+            "[x](a\\) <<EMAIL_1>>)",
+            "[ref]: contact?email=<<EMAIL_1>>",
+        ];
+        for text in blocked {
+            assert_eq!(pii_restore(text, &mapping), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn restore_still_fills_plain_prose_placeholders() {
+        let mapping = sample_map();
+        assert_eq!(
+            pii_restore("Mail <<EMAIL_1>>, please (<<EMAIL_1>>).", &mapping),
+            "Mail alice@example.com, please (alice@example.com)."
+        );
+        assert_eq!(
+            pii_restore("She said \"<<EMAIL_1>>\".", &mapping),
+            "She said \"alice@example.com\"."
+        );
+        assert_eq!(
+            pii_restore(
+                "[Simulated LLM response to]: Email <<EMAIL_1>> please.",
+                &mapping
+            ),
+            "[Simulated LLM response to]: Email alice@example.com please."
+        );
+        assert_eq!(
+            pii_restore("email=<<EMAIL_1>>", &mapping),
+            "email=alice@example.com"
+        );
+        assert_eq!(
+            pii_restore("[foo] bar]: <<EMAIL_1>>", &mapping),
+            "[foo] bar]: alice@example.com"
+        );
+        assert_eq!(
+            pii_restore("[x](a\\\\) <<EMAIL_1>>", &mapping),
+            "[x](a\\\\) alice@example.com"
+        );
+    }
+
+    #[test]
+    fn restore_many_placeholders_in_one_pass() {
+        let mut mapping = HashMap::new();
+        let mut text = String::new();
+        for index in 1..=200 {
+            let placeholder = format!("<<EMAIL_{index}>>");
+            mapping.insert(placeholder.clone(), format!("user{index}@example.com"));
+            text.push_str(&placeholder);
+            text.push(' ');
+        }
+        let restored = pii_restore(&text, &mapping);
+        assert!(restored.contains("user1@example.com"));
+        assert!(restored.contains("user200@example.com"));
+        assert!(!restored.contains("<<EMAIL_"));
+    }
+
+    #[test]
+    fn restore_scales_with_thousands_of_placeholders() {
+        let mut mapping = HashMap::new();
+        let mut text = String::from("prefix ");
+        for index in 1..=4000 {
+            let placeholder = format!("<<EMAIL_{index}>>");
+            mapping.insert(placeholder.clone(), format!("user{index}@example.com"));
+            if index % 17 == 0 {
+                text.push_str("https://example.com/u/");
+                text.push_str(&placeholder);
+                text.push(' ');
+            } else if index % 19 == 0 {
+                text.push_str("<a title=\"hello ");
+                text.push_str(&placeholder);
+                text.push_str("\"> ");
+            } else {
+                text.push_str("note ");
+                text.push_str(&placeholder);
+                text.push(' ');
+            }
+        }
+        text.push_str("suffix");
+        let restored = pii_restore(&text, &mapping);
+        assert!(restored.contains("user1@example.com"));
+        assert!(restored.contains("user2@example.com"));
+        assert!(restored.contains("https://example.com/u/<<EMAIL_17>>"));
+        assert!(restored.contains("<a title=\"hello <<EMAIL_19>>\">"));
+        assert!(!restored.contains("note <<EMAIL_1>>"));
+        let blocked = (1..=4000)
+            .filter(|index| index % 17 == 0 || index % 19 == 0)
+            .count();
+        assert_eq!(restored.matches("<<EMAIL_").count(), blocked);
     }
 
     #[test]
@@ -731,7 +1300,19 @@ mod properties {
 
     fn plain_text() -> impl Strategy<Value = String> {
         prop::collection::vec(
-            any::<char>().prop_filter("placeholder marker", |ch| *ch != '<'),
+            any::<char>().prop_filter("plain prose", |ch| {
+                *ch != '<'
+                    && *ch != '/'
+                    && *ch != '['
+                    && *ch != ']'
+                    && *ch != ':'
+                    && *ch != '='
+                    && *ch != '?'
+                    && *ch != '#'
+                    && *ch != '"'
+                    && *ch != '\''
+                    && *ch != '\\'
+            }),
             0..=24,
         )
         .prop_map(|chars| chars.into_iter().collect())
@@ -748,7 +1329,25 @@ mod properties {
                 prop_assert!(text.contains(original.as_str()));
                 prop_assert!(redacted.contains(placeholder.as_str()));
             }
-            prop_assert_eq!(pii_restore(&redacted, &mapping), text);
+            let restored = pii_restore(&redacted, &mapping);
+            let mut cursor = 0;
+            while let Some(relative) = redacted[cursor..].find("<<") {
+                let start = cursor + relative;
+                let Some(close) = redacted[start + 2..].find(">>") else {
+                    break;
+                };
+                let end = start + 2 + close + 2;
+                let placeholder = &redacted[start..end];
+                if let Some(original) = mapping.get(placeholder) {
+                    if restore_blocked_at(&redacted, start) {
+                        prop_assert!(restored.contains(placeholder));
+                    } else {
+                        prop_assert!(restored.contains(original.as_str()));
+                    }
+                }
+                cursor = end;
+            }
+            prop_assert_eq!(restored, text);
         }
     }
 }

@@ -18,6 +18,13 @@ _PLAIN = st.text(
     alphabet=st.characters(max_codepoint=255, exclude_characters="<"),
     max_size=24,
 )
+_PROSE = st.text(
+    alphabet=st.characters(
+        max_codepoint=255,
+        exclude_characters="</[]:=?#\"'",
+    ),
+    max_size=24,
+)
 _CHUNKS = st.lists(st.binary(max_size=8), max_size=5)
 _MAPS = st.dictionaries(
     st.text(min_size=1, max_size=4),
@@ -26,7 +33,7 @@ _MAPS = st.dictionaries(
 )
 
 
-@given(_PLAIN)
+@given(_PROSE)
 def test_redaction_round_trip_without_placeholder_markers(text: str) -> None:
     redactor = PIIRedactor()
     redacted, mapping = redactor.redact(text)

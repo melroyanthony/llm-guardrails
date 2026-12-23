@@ -25,7 +25,7 @@ The public import is `llm_guardrails`. These are the entry points. Behaviour tha
 
 | Class | Call |
 | --- | --- |
-| `PIIRedactor` | `redact` returns `(text, mapping)`. `restore` puts the originals back |
+| `PIIRedactor` | `redact` returns `(text, mapping)`. `restore` puts the originals back in prose, and leaves placeholders inside URLs, scheme-less links, Markdown links or images, and HTML attributes |
 | `InjectionDetector` | `score`, `detect`, and `analyse`. A per-call `threshold` uses the same 0 to 1 check. `use_ml=True` adds the optional ONNX stage; `model_path` or `FERROGUARD_INJECTION_MODEL` is the local weight directory |
 | `BiasScorer` | `score` returns a score and flags |
 | `OutputValidator` | `validate(text, rules)` checks max length, a top-level JSON `type` and `required`, and keywords |

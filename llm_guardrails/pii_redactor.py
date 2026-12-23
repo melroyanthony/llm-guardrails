@@ -117,7 +117,12 @@ class PIIRedactor:
 
     @staticmethod
     def restore(text: str, mapping: dict[str, str]) -> str:
-        """Re-insert original PII values from *mapping* into *text*."""
+        """Re-insert original PII values from *mapping* into *text*.
+
+        Restoration is a single pass. A restored value is not scanned again.
+        Placeholders inside URLs, scheme-less links, Markdown links or images,
+        and HTML attributes stay unrestored. Plain prose placeholders restore.
+        """
         return pii_restore(text, mapping)
 
     @staticmethod
