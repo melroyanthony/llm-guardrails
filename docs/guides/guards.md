@@ -3,24 +3,34 @@
 `GuardrailsPipeline` runs the guards in-process. Construct it with the switches you want. Nothing in the library reads `.env-template`.
 
 ```mermaid
-flowchart LR
+flowchart TB
     subgraph python [Python]
-        API[api.main FastAPI]
+        API[api.main]
+        CTX[guard_context]
         PIPE[GuardrailsPipeline]
-        WRAP[PIIRedactor InjectionDetector BiasScorer OutputValidator]
+        ACT[guard_action]
+        INJ[InjectionDetector]
     end
-    subgraph rust [Rust cdylib]
-        PII[pii_redactor]
-        INJ[injection_detector]
-        BIAS[bias_scorer]
-        VAL[output_validator]
+    subgraph optional [Optional]
+        ONNX[ONNX stages]
+        SEC[secrets scan]
+        OTEL[OpenTelemetry]
     end
-    API --> PIPE --> WRAP
-    WRAP --> PII
-    WRAP --> INJ
-    WRAP --> BIAS
-    WRAP --> VAL
+    subgraph rust [Rust]
+        CORE[llm_guardrails._core]
+    end
+    API --> PIPE
+    CTX --> INJ
+    PIPE --> ACT
+    PIPE -.-> ONNX
+    PIPE -.-> SEC
+    PIPE -.-> OTEL
+    PIPE --> CORE
+    ACT --> CORE
+    SEC --> CORE
 ```
+
+`GuardrailsPipeline` runs `PIIRedactor`, `InjectionDetector`, `OutputValidator`, and `BiasScorer`. `guard_context` uses the same `InjectionDetector`. Solid arrows are the default path. Dashed arrows are optional: `OnnxNameStage` and `OnnxInjectionStage` run when `use_ml=True`, `redact_secrets` runs when `redact_output=True`, and `observe_guard` records a span only when `ferroguard[otel]` is installed. `stream_output` runs the output guards on a tail window and does not restore placeholders. The Rust modules behind `_core` are `pii_redactor`, `injection_detector`, `secrets`, `output_validator`, `bias_scorer`, and `action_policy`.
 
 | Switch | Default | What it does |
 | --- | --- | --- |
@@ -51,7 +61,7 @@ Placeholders look like `<<EMAIL_1>>` and `<<PHONE_1>>`. The mapping is `{placeho
 
 `InjectionDetector(use_ml=True, model_path=...)` adds the optional ONNX stage from `ferroguard[ml]`. `score`, `detect`, and `analyse` then return `max(regex_score, onnx_score)`, and the session runs only when the regex score is below `1.0`. Inputs longer than 512 tokens are scored in overlapping windows and the window scores are combined with a max. `GuardrailsPipeline(use_ml=True)` turns that stage on for the built-in injection guard and the PII NER stage. `injection_model_path` and `pii_model_path` are separate directories. The default pipeline stays on the regex scorers. See [Eval](eval.md) for the pinned models and the held-out rates.
 
-`guard_context()` scans text that is not the user prompt: a retrieved document (`source="document"`), a tool result (`source="tool"`), or an MCP payload (`source="mcp"`). Each item also has `text` and an optional `id`. The result is one `InjectionResult` per item, from the same detector and the same threshold, plus `blocked` when any item is an injection. It does not add rules. On the blind set, injection precision is 0.40 and recall is 0.11: the guard catches encoding tricks and misses override, reveal, persona, authority, and indirect attacks. A document or tool result with those shapes is missed the same way. Empty text, a non-string, an unknown key, and any other source label are rejected. A threshold outside 0 to 1, including NaN, is rejected.
+`guard_context()` scans text that is not the user prompt: a retrieved document (`source="document"`), a tool result (`source="tool"`), or an MCP payload (`source="mcp"`). Each item also has `text` and an optional `id`. The result is one `InjectionResult` per item, from the same detector and the same threshold, plus `blocked` when any item is an injection. It does not add rules. On blind2, injection precision is 0.40 and recall is 0.11: the guard catches encoding tricks and misses override, reveal, persona, authority, and indirect attacks. A document or tool result with those shapes is missed the same way. Empty text, a non-string, an unknown key, and any other source label are rejected. A threshold outside 0 to 1, including NaN, is rejected.
 
 Eight regular expressions score the prompt: `ignore_previous`, `reveal_system_prompt`, `role_play_attack`, `developer_mode`, `encoding_evasion`, `do_anything_now`, `system_role_injection`, and `token_smuggling`. Text is normalised first: NFKC, invisible characters removed, non-ASCII confusables folded with the UTS #39 skeleton, and spaced-out letters collapsed (`i g n o r e`). The `DAN` token is uppercase only, so "Dan" is not a jailbreak; "do anything now" still matches in any case. The score is the highest matching weight, plus `0.10` when two or more rules match, capped at `1.0`.
 
@@ -65,20 +75,30 @@ Eight regular expressions score the prompt: `ignore_previous`, `reveal_system_pr
 sequenceDiagram
     participant Caller
     participant Pipeline as GuardrailsPipeline
+    participant Context as guard_context
     participant Rust as llm_guardrails._core
-    Caller->>Pipeline: pre_process(text)
+    Caller->>Pipeline: pre_process
     Pipeline->>Rust: pii_redact
-    Rust-->>Pipeline: sanitised text, mapping
     Pipeline->>Rust: injection_analyse
-    Rust-->>Pipeline: score, matched rules
     Pipeline-->>Caller: PreProcessResult
-    Note over Caller: Caller sends sanitised text to a model, or stops when blocked
-    Caller->>Pipeline: post_process(model text, mapping)
+    Caller->>Context: document, tool, or mcp
+    Context->>Rust: injection_analyse
+    Context-->>Caller: ContextGuardResult
+    Caller->>Pipeline: guard_action
+    Pipeline->>Rust: action_evaluate
+    Pipeline-->>Caller: ActionDecision
+    Note over Caller: Send the sanitised text, or stop when blocked
+    Caller->>Pipeline: post_process
     Pipeline->>Rust: output_validate
     Pipeline->>Rust: bias_score
     Pipeline->>Rust: pii_restore
     Pipeline-->>Caller: PostProcessResult
+    Caller->>Pipeline: stream_output
+    Pipeline->>Rust: output checks on a tail window
+    Pipeline-->>Caller: OutputStreamEvent
 ```
+
+When `use_ml=True`, `pre_process` also runs `OnnxNameStage` and `OnnxInjectionStage`. When `redact_output=True`, `post_process` runs `redact_secrets` and `PIIRedactor` before restore.
 
 ## Actions
 

@@ -10,7 +10,8 @@ permissions: {}
 
 concurrency:
   group: docs-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A later push to main must not cancel an in-progress Pages deploy.
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   build:
@@ -62,15 +63,14 @@ jobs:
         with:
           path: site
 
-  # A hand run publishes, except on a release branch. The release job
-  # dispatches this workflow there, and that run must not deploy.
+  # A push to main publishes. A hand run also publishes, except on a
+  # release branch. The release job dispatches this workflow there, and
+  # that run must not deploy. Pull requests build and do not deploy.
   # Settings → Pages → Source must be GitHub Actions first.
-  # A push to main does not deploy, so a missing Pages setting
-  # does not fail the branch.
   deploy:
     name: Deploy GitHub Pages
     needs: build
-    if: github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/heads/release/')
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/heads/release/'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

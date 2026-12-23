@@ -60,6 +60,9 @@ docs = [
 
 [project.urls]
 Repository = "https://github.com/melroyanthony/llm-guardrails"
+Documentation = "https://melroyanthony.github.io/llm-guardrails/"
+Changelog = "https://github.com/melroyanthony/llm-guardrails/blob/main/CHANGELOG.md"
+Issues = "https://github.com/melroyanthony/llm-guardrails/issues"
 
 [tool.maturin]
 module-name = "llm_guardrails._core"

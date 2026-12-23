@@ -53,7 +53,7 @@ def test_rustup_installer_is_checksum_verified_and_channel_stays_stable():
     assert "sha256sum" in script
 
 
-def test_readme_documents_digest_updates_and_installer_refresh():
+def test_demo_docs_document_digest_updates_and_installer_refresh():
     assert "Dependabot" in DEMO
     assert "docker" in DEMO
     assert "python:3.14-slim" in DEMO
