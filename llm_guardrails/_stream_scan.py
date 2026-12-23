@@ -158,31 +158,10 @@ _REDACT_RIGHT_CONTEXT = 24
 MAX_PRIVATE_KEY_HOLD = 65_536
 
 # A suffix that can still grow into a match, or still change a word boundary.
-_OPEN_SUFFIXES = (
-    re.compile(r"[A-Za-z0-9._%+-]+(?:@[A-Za-z0-9.-]*)?$"),
-    re.compile(r"\+?[\d(][\d ().+-]*$"),
-    re.compile(r"\d{1,2}(?:[/-]\d{0,2}(?:[/-]\d{0,4})?)?$"),
-    re.compile(r"[A-Z][a-z]*(?:\s+[A-Z][a-z]*)?\s*$"),
-    re.compile(r"(?i)(?:authorization\s*:?\s*)?bearer(?:\s+[A-Za-z0-9_\-.=]*)?$"),
-    re.compile(
-        r"(?i)(?:api[_-]?key|secret(?:_key)?|access[_-]?token)"
-        r"(?:\s*[:=]\s*[\"']?[A-Za-z0-9_\-+/=]*)?$"
-    ),
-    re.compile(r"(?:AKIA|ASIA)[0-9A-Z]*$"),
-    re.compile(r"(?:ghp|gho|ghu|ghs|ghr)(?:_[A-Za-z0-9]*)?$"),
-    re.compile(r"github_pat_[A-Za-z0-9_]*$"),
-    re.compile(r"sk-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_-]*$"),
-    re.compile(r"xai-[A-Za-z0-9]*$"),
-    re.compile(r"(?:sk|rk)_(?:live|test)?_?[A-Za-z0-9]*$"),
-    re.compile(r"xox[baprs]-?[A-Za-z0-9-]*$"),
-    re.compile(r"eyJ[A-Za-z0-9_.-]*$"),
-    re.compile(r"-----BEGIN [A-Z0-9 -]*$"),
-    re.compile(r"-----[A-Z ]*$"),
-    re.compile(r"(?i)\bauthorization\s*:?\s*$"),
-    re.compile(r"<<[A-Z0-9_]*>{0,2}$"),
-)
-_SECRET_OPEN_SUFFIXES = (
-    re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]*$"),
+_EMAIL_WORD_OPEN = re.compile(r"[A-Za-z0-9._%+-]+(?:@[A-Za-z0-9.-]*)?$")
+_EMAIL_AT_OPEN = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]*$")
+_NAME_OPEN = re.compile(r"[A-Z][a-z]*(?:\s+[A-Z][a-z]*)?\s*$")
+_COMMON_OPEN_SUFFIXES = (
     re.compile(r"\+?[\d(][\d ().+-]*$"),
     re.compile(r"\d{1,2}(?:[/-]\d{0,2}(?:[/-]\d{0,4})?)?$"),
     re.compile(r"(?i)(?:authorization\s*:?\s*)?bearer(?:\s+[A-Za-z0-9_\-.=]*)?$"),
@@ -203,6 +182,9 @@ _SECRET_OPEN_SUFFIXES = (
     re.compile(r"(?i)\bauthorization\s*:?\s*$"),
     re.compile(r"<<[A-Z0-9_]*>{0,2}$"),
 )
+_OPEN_SUFFIXES = (_EMAIL_WORD_OPEN, _NAME_OPEN, *_COMMON_OPEN_SUFFIXES)
+# Preview requires '@' so a capitalized word such as STOP stays visible to a blocking stream guard.
+_SECRET_OPEN_SUFFIXES = (_EMAIL_AT_OPEN, *_COMMON_OPEN_SUFFIXES)
 _PRIVATE_BEGIN = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
 _PRIVATE_END = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
 _OPEN_CONTINUE = re.compile(r"^[A-Za-z0-9._%+\-@=:/'\"\\<>]*$")
