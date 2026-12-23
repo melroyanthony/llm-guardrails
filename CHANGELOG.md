@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.8.7](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.8.7) (2026-12-23)
+
+### Bug Fixes
+
+* fix(pii): block placeholder restoration inside URLs and markup by default
+
 ## [0.8.6](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.8.6) (2026-12-23)
 
 ### Bug Fixes
