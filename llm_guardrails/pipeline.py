@@ -30,6 +30,7 @@ from pydantic import BaseModel, Field
 
 from llm_guardrails._stream_scan import (
     StreamMemory,
+    StreamRedactor,
     overlap_for,
     require_stream_mode,
     tail_window,
@@ -88,6 +89,7 @@ class OutputStreamEvent(BaseModel):
     """One chunk of model output after the output guards have seen it.
 
     ``text`` is the concatenation of chunks so far, before PII restoration.
+    When ``redact_output`` is on, ``chunk`` and ``text`` are redacted.
     ``blocked`` is true when a guard asked to stop the stream.
     """
 
@@ -294,6 +296,8 @@ class GuardrailsPipeline:
         ``mode`` is ``detect`` or ``holdback``. Detect yields each chunk as it
         arrives. Holdback keeps an overlap tail unreleased until the next
         chunk or the end of the stream, and scans that tail before release.
+        When ``redact_output`` is on, both modes hold an unstable tail and
+        emit redacted text. The held tail is flushed when the stream ends.
 
         Each chunk scans a tail window: the new chunk plus an overlap of
         earlier characters. The overlap is wide enough for the builtin
@@ -302,10 +306,11 @@ class GuardrailsPipeline:
         accumulated byte length. A required keyword fails until a tail window
         has contained it. Builtin validation does not stop the stream.
 
-        When the source ends, detect yields one more event with ``chunk=""``
-        and the full-text results. That completion event is what an
-        incremental consumer reads. A chunk event is not rewritten after it
-        is yielded. The iterator yields the event for a chunk that a guard
+        When the source ends, detect yields one more event with the
+        full-text results. With redaction off, that completion chunk is
+        empty. With redaction on, it carries any held redacted tail.
+        A chunk event is not rewritten after it is yielded. The iterator
+        yields the event for a chunk that a guard
         blocks, then returns before reading the next chunk. ``pii_restore``
         does not run. A chunk that is not ``str`` raises ``TypeError``. A
         source is closed when a guard blocks or the caller closes this
@@ -457,13 +462,19 @@ class _OutputStream:
         self.held = ""
         self.memory = StreamMemory()
         self.last: OutputStreamEvent | None = None
+        self.redactor = _stream_redactor(pipeline)
 
     def push(self, chunk: object) -> OutputStreamEvent | None:
         if not isinstance(chunk, str):
             raise TypeError(f"stream chunk must be str, not {type(chunk).__name__}")
         self.parts.append(chunk)
-        self.received += chunk
         self.memory.byte_length += len(chunk.encode("utf-8"))
+        if self.redactor is not None:
+            window = tail_window(
+                _tail_text(self.parts, self.overlap + len(chunk)), chunk, self.overlap
+            )
+            return self._push_redacted(chunk, window, window)
+        self.received += chunk
         received = self.received
         window = tail_window(received, chunk, self.overlap)
         if self.mode == "detect":
@@ -492,6 +503,8 @@ class _OutputStream:
     def finish(self) -> OutputStreamEvent | None:
         if not self.parts:
             return None
+        if self.redactor is not None:
+            return self._finish_redacted("".join(self.parts))
         received = self.received
         if self.mode == "holdback":
             event = self._check("", self.released, received, received, complete=True)
@@ -515,6 +528,43 @@ class _OutputStream:
         self.last = event
         return event
 
+    def _push_redacted(self, chunk: str, received: str, window: str) -> OutputStreamEvent | None:
+        assert self.redactor is not None
+        hold = self.overlap if self.mode == "holdback" else 0
+        piece = self.redactor.feed(chunk, hold=hold)
+        self.memory.redacted_text = self.redactor.preview()
+        shown = self.redactor.emitted
+        event = self._check(piece, shown, received, window)
+        if event.blocked:
+            self.last = event
+            return event
+        if not piece:
+            return None
+        self.last = event
+        return event
+
+    def _finish_redacted(self, received: str) -> OutputStreamEvent | None:
+        assert self.redactor is not None
+        if self.mode == "detect" and self.last is not None and self.last.blocked:
+            return None
+        self.memory.redacted_text = self.redactor.preview()
+        event = self._check("", self.redactor.emitted, received, received, complete=True)
+        if event.blocked:
+            self.last = event
+            return event
+        piece = self.redactor.finish()
+        self.memory.redacted_text = self.redactor.emitted
+        released = OutputStreamEvent(
+            chunk=piece if self.mode == "holdback" or piece else "",
+            text=self.redactor.emitted,
+            blocked=False,
+            results=event.results,
+        )
+        if self.mode == "detect" and not piece:
+            released = event
+        self.last = released
+        return released
+
     def _check(
         self,
         chunk: str,
@@ -535,6 +585,33 @@ class _OutputStream:
             restore=False,
         )
         return OutputStreamEvent(chunk=chunk, text=shown, blocked=blocked, results=results)
+
+
+def _tail_text(parts: list[str], keep: int) -> str:
+    """Join only the suffix needed for a tail window."""
+    if keep <= 0:
+        return ""
+    pieces: list[str] = []
+    size = 0
+    for part in reversed(parts):
+        pieces.append(part)
+        size += len(part)
+        if size >= keep:
+            break
+    text = "".join(reversed(pieces))
+    if len(text) <= keep:
+        return text
+    return text[-keep:]
+
+
+def _stream_redactor(pipeline: GuardrailsPipeline) -> StreamRedactor | None:
+    assert pipeline.registry is not None
+    for guard in pipeline.registry.for_stage(GuardStage.OUTPUT):
+        if guard.name != "output_redact":
+            continue
+        redactor = guard._redactor  # type: ignore[attr-defined]
+        return StreamRedactor(redactor.allow_entities, redactor.deny_entities, redactor._stage)
+    return None
 
 
 _STREAM_END = object()

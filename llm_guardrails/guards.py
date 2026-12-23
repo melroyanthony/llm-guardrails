@@ -304,6 +304,17 @@ class OutputRedactGuard(Guard):
 
     def check(self, text: str, *, context: GuardContext) -> GuardResult:
         """Redact leaked PII and secrets. The input placeholder map is unchanged."""
+        if (
+            context.stream_window is not None
+            and not context.stream_complete
+            and context.stream_scan is not None
+        ):
+            return GuardResult(
+                name=self.name,
+                passed=True,
+                blocks=False,
+                text=context.stream_scan.redacted_text,
+            )
         shielded, shields = _shield_placeholders(text, context.pii_mapping)
         redacted, secret_mapping = redact_secrets(shielded)
         redacted, pii_mapping = self._redactor.redact(redacted)

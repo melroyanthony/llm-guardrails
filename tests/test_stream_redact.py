@@ -1,0 +1,164 @@
+"""Streaming output redaction matches a full reply and stays bounded."""
+
+from __future__ import annotations
+
+import asyncio
+import random
+
+import pytest
+
+from llm_guardrails import _stream_scan
+from llm_guardrails.guards import Guard, GuardContext, GuardResult, GuardStage
+from llm_guardrails.pipeline import GuardrailsPipeline
+from llm_guardrails.secrets import scan_secrets
+
+AWS_KEY = "AKIA" + "IOSFODNN7EXAMPLE"
+GITHUB_TOKEN = "ghp_" + ("a" * 36)
+BEARER = "abcdEFGH" + "1234abcd" + "EFGH1234"
+EMAIL = "alice@example.com"
+PHONE = "555-123-4567"
+CARD = "4111111111111111"
+
+
+def _reply() -> str:
+    return (
+        f"mail {EMAIL} call {PHONE} card {CARD} "
+        f"key {AWS_KEY} token {GITHUB_TOKEN} Bearer {BEARER} done"
+    )
+
+
+def _needles() -> tuple[str, ...]:
+    return (EMAIL, PHONE, CARD, AWS_KEY, GITHUB_TOKEN, BEARER)
+
+
+def _expected(text: str) -> str:
+    return GuardrailsPipeline(redact_output=True).post_process(text).final_text
+
+
+def _assert_clean(events: list, expected: str) -> None:
+    seen = ""
+    for event in events:
+        seen += event.chunk
+        blob = event.chunk + event.text
+        for needle in _needles():
+            assert needle not in blob
+        assert event.text == seen or event.chunk == ""
+    assert events[-1].text == expected
+    assert seen == expected or events[-1].chunk == ""
+    assert events[-1].text == expected
+    joined = "".join(event.chunk for event in events)
+    assert joined == expected
+
+
+def _one_char(text: str) -> list[str]:
+    return list(text)
+
+
+def _random_chunks(text: str, seed: int) -> list[str]:
+    rng = random.Random(seed)  # noqa: S311
+    chunks: list[str] = []
+    index = 0
+    while index < len(text):
+        width = rng.randint(1, 7)
+        chunks.append(text[index : index + width])
+        index += width
+    return chunks
+
+
+@pytest.mark.parametrize("mode", ["detect", "holdback"])
+def test_one_char_chunks_match_post_process_redaction(mode: str) -> None:
+    text = _reply()
+    pipeline = GuardrailsPipeline(redact_output=True)
+    events = list(pipeline.stream_output(_one_char(text), mode=mode))
+    _assert_clean(events, _expected(text))
+
+
+@pytest.mark.parametrize("mode", ["detect", "holdback"])
+@pytest.mark.parametrize("seed", [1, 7, 19])
+def test_random_splits_match_post_process_redaction(mode: str, seed: int) -> None:
+    text = _reply()
+    pipeline = GuardrailsPipeline(redact_output=True)
+    events = list(pipeline.stream_output(_random_chunks(text, seed), mode=mode))
+    _assert_clean(events, _expected(text))
+
+
+@pytest.mark.parametrize("mode", ["detect", "holdback"])
+def test_async_stream_matches_sync_redaction(mode: str) -> None:
+    text = _reply()
+    pipeline = GuardrailsPipeline(redact_output=True)
+    sync_events = list(pipeline.stream_output(_one_char(text), mode=mode))
+
+    async def source():
+        for chunk in _one_char(text):
+            yield chunk
+
+    async def collect():
+        return [event async for event in pipeline.stream_output_async(source(), mode=mode)]
+
+    async_events = asyncio.run(collect())
+    assert [event.model_dump() for event in async_events] == [
+        event.model_dump() for event in sync_events
+    ]
+
+
+def test_redaction_scan_stays_bounded_until_the_final_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[int] = []
+    original = scan_secrets
+
+    def record(text: str):
+        seen.append(len(text))
+        return original(text)
+
+    monkeypatch.setattr(_stream_scan, "scan_secrets", record)
+    text = ("word " * 300) + EMAIL + " " + ("tail " * 300)
+    pipeline = GuardrailsPipeline(redact_output=True)
+    list(pipeline.stream_output(list(text)))
+    assert seen
+    # The completion check may scan the finished reply once.
+    intermediate = seen[:-1]
+    assert max(intermediate) < 200
+    assert sum(intermediate) < len(text) * 400
+
+
+def test_blocking_guard_stops_a_redacted_stream() -> None:
+    class BlockDone(Guard):
+        name = "block_done"
+        stage = GuardStage.OUTPUT
+
+        def check(self, text: str, *, context: GuardContext) -> GuardResult:
+            found = "STOP" in text
+            return GuardResult(
+                name=self.name,
+                passed=not found,
+                blocks=found,
+                text=text,
+                reason="STOP" if found else "",
+            )
+
+    pipeline = GuardrailsPipeline(redact_output=True)
+    pipeline.register(BlockDone())
+    chunks = iter([EMAIL, " STOP", " tail"])
+    events = list(pipeline.stream_output(chunks, mode="holdback"))
+    assert events[-1].blocked is True
+    assert EMAIL not in events[-1].text
+    assert "tail" not in "".join(event.chunk for event in events)
+    assert next(chunks) == " tail"
+
+
+def test_private_key_split_across_chunks_is_redacted() -> None:
+    text = "-----BEGIN PRIVATE KEY-----\n" + ("A" * 60) + "\n-----END PRIVATE KEY-----"
+    pipeline = GuardrailsPipeline(redact_output=True)
+    for mode in ("detect", "holdback"):
+        events = list(pipeline.stream_output(list(text), mode=mode))
+        blob = "".join(event.chunk + event.text for event in events)
+        assert "BEGIN PRIVATE KEY" not in blob
+        assert events[-1].text == _expected(text)
+
+
+def test_redact_output_false_keeps_detect_chunks() -> None:
+    pipeline = GuardrailsPipeline()
+    events = list(pipeline.stream_output(["SEC", "RET"]))
+    assert [event.chunk for event in events] == ["SEC", "RET", ""]
+    assert [event.text for event in events] == ["SEC", "SECRET", "SECRET"]
