@@ -56,6 +56,17 @@ def _block(selector: str) -> str:
     return match.group(1)
 
 
+def _decls(selector: str) -> str:
+    found: list[str] = []
+    stripped = re.sub(r"/\*.*?\*/", "", CSS, flags=re.S)
+    for selectors, body in re.findall(r"([^{}]+)\{([^{}]+)\}", stripped):
+        parts = [part.strip() for part in selectors.split(",")]
+        if selector in parts:
+            found.append(body)
+    assert found, selector
+    return "\n".join(found)
+
+
 def _vars(block: str) -> dict[str, str]:
     found = dict(re.findall(r"(--fg-[\w-]+):\s*(#[0-9a-fA-F]{6})", block))
     assert found, block[:40]
@@ -129,6 +140,29 @@ def test_text_buttons_and_focus_meet_contrast_on_their_backgrounds():
     assert ".md-tabs__link:hover" in CSS
     assert ".md-clipboard:hover" in CSS
     assert ".tabbed-labels > label:hover" in CSS
+
+
+def test_header_search_and_source_use_the_header_foreground():
+    for selector in (
+        ".md-header",
+        ".md-tabs",
+        ".md-source",
+        ".md-source__repository",
+        ".md-source__facts",
+        ".md-search__button",
+        ".md-search__button:hover",
+        ".md-search__button:focus",
+    ):
+        assert "color: var(--fg-header-fg)" in _decls(selector)
+    before = _decls(".md-search__button:before")
+    assert "background-color: var(--fg-header-fg)" in before
+    # The shortcut chip keeps its own surface, so it uses the page ink.
+    assert "color: var(--fg-ink)" in _decls(".md-search__button:after")
+    for selector in (".md-search__button:focus-visible", ".md-source:focus-visible"):
+        assert "var(--fg-focus-header)" in _decls(selector)
+    for scheme in (LIGHT, DARK):
+        assert _contrast(scheme["--fg-header-fg"], scheme["--fg-header"]) >= 4.5
+        assert _contrast(scheme["--fg-focus-header"], scheme["--fg-header"]) >= 3
 
 
 def test_example_swatches_and_false_formula_are_not_the_brand():
