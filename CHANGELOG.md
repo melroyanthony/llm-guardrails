@@ -6,7 +6,7 @@
 
 ### Bug Fixes
 
-* fix(stream): emit redacted output in stream_output and scale linearly
+* fix(stream): emit redacted output in stream_output, keep guard result text redacted, and cap unclosed private-key holds (#148)
 
 ## [0.8.5](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.8.5) (2026-12-23)
 
