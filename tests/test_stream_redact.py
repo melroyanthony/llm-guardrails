@@ -157,6 +157,94 @@ def test_private_key_split_across_chunks_is_redacted() -> None:
         assert events[-1].text == _expected(text)
 
 
+def _aws_keys(count: int) -> list[str]:
+    return ["AKIA" + f"{index:02d}" + ("A" * 14) for index in range(count)]
+
+
+@pytest.mark.parametrize("mode", ["detect", "holdback"])
+def test_ten_repeated_secrets_keep_double_digit_placeholders(mode: str) -> None:
+    keys = _aws_keys(12)
+    text = " ".join(keys) + " done"
+    pipeline = GuardrailsPipeline(redact_output=True)
+    events = list(pipeline.stream_output(_one_char(text), mode=mode))
+    expected = _expected(text)
+    assert "<<OUTPUT_AWS_KEY_10>>" in expected
+    assert events[-1].text == expected
+    blob = "".join(event.chunk + event.text for event in events)
+    for key in keys:
+        assert key not in blob
+
+
+@pytest.mark.parametrize("mode", ["detect", "holdback"])
+def test_split_placeholder_matches_post_process(mode: str) -> None:
+    text = "echo <<EMAIL_1>> done"
+    pipeline = GuardrailsPipeline(redact_output=True)
+    expected = _expected(text)
+    for chunks in (_one_char(text), _random_chunks(text, 3)):
+        events = list(pipeline.stream_output(chunks, mode=mode))
+        assert events[-1].text == expected
+        assert "<<EMAIL_1>>" in events[-1].text
+
+        async def source(items: list[str] = chunks):
+            for chunk in items:
+                yield chunk
+
+        async def collect(items: list[str] = chunks):
+            return [event async for event in pipeline.stream_output_async(source(items), mode=mode)]
+
+        async_events = asyncio.run(collect())
+        assert async_events[-1].text == expected
+        assert [event.model_dump() for event in async_events] == [
+            event.model_dump() for event in events
+        ]
+
+
+def test_detect_blocking_guard_stops_without_releasing_held_tail() -> None:
+    class BlockDone(Guard):
+        name = "block_done"
+        stage = GuardStage.OUTPUT
+
+        def check(self, text: str, *, context: GuardContext) -> GuardResult:
+            found = "STOP" in text
+            return GuardResult(
+                name=self.name,
+                passed=not found,
+                blocks=found,
+                text=text,
+                reason="STOP" if found else "",
+            )
+
+    pipeline = GuardrailsPipeline(redact_output=True)
+    pipeline.register(BlockDone())
+    chunks = iter([AWS_KEY, " STOP", " tail"])
+    events = list(pipeline.stream_output(chunks, mode="detect"))
+    assert events[-1].blocked is True
+    assert AWS_KEY not in events[-1].text
+    assert "tail" not in "".join(event.chunk for event in events)
+    assert next(chunks) == " tail"
+
+
+def test_unclosed_private_key_hold_scales_linearly() -> None:
+    import time
+
+    prefix = "-----BEGIN PRIVATE KEY-----\n"
+    pipeline = GuardrailsPipeline(redact_output=True)
+
+    def elapsed(size: int) -> float:
+        body = "A" * size
+        started = time.perf_counter()
+        events = list(pipeline.stream_output([prefix, *body]))
+        duration = time.perf_counter() - started
+        blob = "".join(event.chunk + event.text for event in events[:-1])
+        assert "BEGIN PRIVATE KEY" not in blob
+        assert events[-1].text == prefix + body
+        return duration
+
+    small = elapsed(1000)
+    large = elapsed(4000)
+    assert large < max(small * 8, 0.5)
+
+
 def test_redact_output_false_keeps_detect_chunks() -> None:
     pipeline = GuardrailsPipeline()
     events = list(pipeline.stream_output(["SEC", "RET"]))

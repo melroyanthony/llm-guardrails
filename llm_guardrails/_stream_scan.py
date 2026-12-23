@@ -178,10 +178,11 @@ _OPEN_SUFFIXES = (
     re.compile(r"-----BEGIN [A-Z0-9 -]*$"),
     re.compile(r"-----[A-Z ]*$"),
     re.compile(r"(?i)\bauthorization\s*:?\s*$"),
+    re.compile(r"<<[A-Z0-9_]*>{0,2}$"),
 )
 _PRIVATE_BEGIN = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
 _PRIVATE_END = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
-_OPEN_CONTINUE = re.compile(r"^[A-Za-z0-9._%+\-@=:/'\"\\]*$")
+_OPEN_CONTINUE = re.compile(r"^[A-Za-z0-9._%+\-@=:/'\"\\<>]*$")
 
 
 def _open_continues(held: str, chunk: str) -> bool:
@@ -271,8 +272,7 @@ class StreamRedactor:
         self.allow = allow
         self.deny = deny
         self.stage = stage
-        self.raw_parts: list[str] = []
-        self.raw = ""
+        self.parts: list[str] = []
         self.base = 0
         self.length = 0
         self.released = 0
@@ -284,8 +284,7 @@ class StreamRedactor:
 
     def feed(self, chunk: str, *, hold: int = 0) -> str:
         """Append ``chunk`` and return the newly releasable redacted text."""
-        self.raw_parts.append(chunk)
-        self.raw = "".join(self.raw_parts)
+        self.parts.append(chunk)
         self.length += len(chunk)
         self._note_private_key()
         return self._release(hold=hold, final=False, chunk=chunk)
@@ -296,8 +295,10 @@ class StreamRedactor:
 
     def preview(self) -> str:
         """Return redacted text for the raw reply seen so far."""
-        held = self._slice(self.released, self.length)
-        return self.emitted + held
+        held = self.length - self.released
+        if held <= _REDACT_LOOKBEHIND:
+            return self.emitted + self._slice(self.released, self.length)
+        return self.emitted + self._tail(_REDACT_LOOKBEHIND)
 
     def _release(self, *, hold: int, final: bool, chunk: str = "") -> str:
         cut = self.length if final else self._safe_cut(hold, chunk)
@@ -312,11 +313,11 @@ class StreamRedactor:
         return piece
 
     def _note_private_key(self) -> None:
-        recent = self._slice(max(self.base, self.length - 80), self.length)
+        recent = self._tail(80)
         if self.private_from is None:
             match = _PRIVATE_BEGIN.search(recent)
             if match:
-                self.private_from = max(self.base, self.length - 80) + match.start()
+                self.private_from = self.length - len(recent) + match.start()
         elif _PRIVATE_END.search(recent):
             self.private_from = None
 
@@ -348,9 +349,31 @@ class StreamRedactor:
     def _slice(self, start: int, end: int) -> str:
         if start >= end:
             return ""
-        local_start = max(0, start - self.base)
-        local_end = max(0, end - self.base)
-        return self.raw[local_start:local_end]
+        pieces: list[str] = []
+        offset = self.base
+        for part in self.parts:
+            nxt = offset + len(part)
+            if nxt > start and offset < end:
+                pieces.append(part[max(start, offset) - offset : min(end, nxt) - offset])
+            if offset >= end:
+                break
+            offset = nxt
+        return "".join(pieces)
+
+    def _tail(self, count: int) -> str:
+        if count <= 0 or not self.parts:
+            return ""
+        pieces: list[str] = []
+        size = 0
+        for part in reversed(self.parts):
+            pieces.append(part)
+            size += len(part)
+            if size >= count:
+                break
+        text = "".join(reversed(pieces))
+        if len(text) <= count:
+            return text
+        return text[-count:]
 
     def _trim(self) -> None:
         keep_from = max(0, self.released - _REDACT_LOOKBEHIND)
@@ -359,10 +382,17 @@ class StreamRedactor:
         if self.private_from is not None:
             keep_from = min(keep_from, self.private_from)
         drop = keep_from - self.base
-        if drop > 0:
-            self.raw = self.raw[drop:]
-            self.raw_parts = [self.raw]
-            self.base = keep_from
+        if drop <= 0:
+            return
+        kept: list[str] = []
+        offset = self.base
+        for part in self.parts:
+            nxt = offset + len(part)
+            if nxt > keep_from:
+                kept.append(part[max(keep_from, offset) - offset :])
+            offset = nxt
+        self.parts = kept
+        self.base = keep_from
 
     def _redact_range(
         self,
@@ -390,11 +420,15 @@ class StreamRedactor:
             (span_start, span_end, label)
             for span_start, span_end, label, _matched in scan_secrets(scan)
         ]
-        secret_scan = _apply_spans(scan, scan_secret_spans, {})
+        scan_counts: dict[str, int] = {}
+        secret_scan = _apply_spans(scan, scan_secret_spans, scan_counts)
         shift = 0
+        seen: dict[str, int] = {}
         for span_start, span_end, label in scan_secret_spans:
+            seen[label] = seen.get(label, 0) + 1
             if span_end + window_start <= start:
-                shift += len(f"<<OUTPUT_{label}_1>>") - (span_end - span_start)
+                placeholder = f"<<OUTPUT_{label}_{seen[label]}>>"
+                shift += len(placeholder) - (span_end - span_start)
         release_start = (start - window_start) + shift
         release_end = release_start + len(secret_release)
         pii_spans: list[tuple[int, int, str]] = []
