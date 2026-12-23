@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## [0.8.8](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.8.8) (2026-12-23)
+
+### Bug Fixes
+
+* fix(pii): reuse placeholders and widen EU coverage
+* fix(pipeline): expose blocked and guard before restore
+* fix(pii): close #150 edge cases and fuzz round-trip
+
 ## [0.8.7](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.8.7) (2026-12-23)
 
 ### Bug Fixes
