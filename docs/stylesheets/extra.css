@@ -130,6 +130,11 @@ body {
   color: var(--fg-link-hover);
 }
 
+.md-header,
+.md-tabs {
+  color: var(--fg-header-fg);
+}
+
 .md-header {
   background-color: var(--fg-header);
   box-shadow: none;
@@ -137,8 +142,28 @@ body {
 
 .md-header__title,
 .md-header__button,
-.md-tabs__link {
+.md-tabs__link,
+.md-source,
+.md-source__repository,
+.md-source__facts,
+.md-source__icon,
+.md-search__button,
+.md-search__button:hover,
+.md-search__button:focus {
   color: var(--fg-header-fg);
+}
+
+.md-search__button:before {
+  background-color: var(--fg-header-fg);
+}
+
+/* The shortcut chip keeps its own surface, so it cannot inherit the header colour. */
+.md-search__button:after {
+  color: var(--fg-ink);
+}
+
+.md-source__icon svg {
+  fill: currentColor;
 }
 
 .md-tabs {
@@ -175,7 +200,9 @@ body {
 }
 
 .md-header a:focus-visible,
-.md-tabs__link:focus-visible {
+.md-tabs__link:focus-visible,
+.md-search__button:focus-visible,
+.md-source:focus-visible {
   outline: 2px solid var(--fg-focus-header);
   outline-offset: 3px;
 }
