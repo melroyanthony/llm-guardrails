@@ -261,12 +261,29 @@ def test_stray_opener_and_later_closer_do_not_hide_a_placeholder() -> None:
     assert _literal_placeholders("<<EMAIL_+1>>") == set()
 
 
-def test_stray_double_bracket_does_not_block_restore() -> None:
+def test_stray_double_bracket_keeps_html_attribute_blocking() -> None:
     mapping = {"<<EMAIL_1>>": "alice@example.com"}
-    text = "<<a=<<EMAIL_1>>"
-    assert PIIRedactor.restore(text, mapping) == "<<a=alice@example.com"
-    assert PIIRedactor.restore("<a href=<<EMAIL_1>>>", mapping) == "<a href=<<EMAIL_1>>>"
+    blocked = [
+        '<<a href="<<EMAIL_1>>">',
+        '<<<img src="<<EMAIL_1>>">',
+        "<<a=<<EMAIL_1>>",
+        "<a href=<<EMAIL_1>>>",
+    ]
+    for text in blocked:
+        assert PIIRedactor.restore(text, mapping) == text
     assert PIIRedactor.restore("keep <<EMAIL_1", mapping) == "keep <<EMAIL_1"
+
+
+def test_literal_placeholder_scan_stops_on_a_stray_opener() -> None:
+    from llm_guardrails.pii_redactor import _literal_placeholders, _placeholder_end_at
+
+    stray = "<<a " * 32 + ">> <<EMAIL_1>>"
+    assert _placeholder_end_at(stray, 0) is None
+    assert _literal_placeholders(stray) == {"<<EMAIL_1>>"}
+    redacted, mapping = PIIRedactor().redact("alice@example.com " + stray)
+    assert mapping == {"<<EMAIL_2>>": "alice@example.com"}
+    assert "<<EMAIL_1>>" in redacted
+    assert PIIRedactor.restore(redacted, mapping) == "alice@example.com " + stray
 
 
 def test_ml_path_literal_placeholder_does_not_collide(monkeypatch: pytest.MonkeyPatch) -> None:

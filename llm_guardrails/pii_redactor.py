@@ -224,26 +224,42 @@ def _seed_maps(
     return mapping, reverse, counters
 
 
+def _placeholder_end_at(text: str, start: int) -> int | None:
+    """Return the end of a ``<<LABEL_N>>`` token at ``start``, if one opens there."""
+    if start + 1 >= len(text) or text[start] != "<" or text[start + 1] != "<":
+        return None
+    if start + 2 < len(text) and text[start + 2] == "<":
+        return None
+    cursor = start + 2
+    while cursor < len(text):
+        char = text[cursor]
+        if char == ">":
+            if cursor + 1 < len(text) and text[cursor + 1] == ">":
+                end = cursor + 2
+                if _placeholder_index(text[start:end]) is None:
+                    return None
+                return end
+            return None
+        if not char.isascii() or char in "<>" or char.isspace():
+            return None
+        cursor += 1
+    return None
+
+
 def _literal_placeholders(text: str) -> set[str]:
     """Return every ``<<LABEL_N>>`` token that restore would scan in ``text``."""
     reserved: set[str] = set()
     cursor = 0
     while True:
         start = text.find("<<", cursor)
-        if start < 0 or start + 2 > len(text):
+        if start < 0:
             return reserved
-        if start + 2 < len(text) and text[start + 2] == "<":
+        end = _placeholder_end_at(text, start)
+        if end is None:
             cursor = start + 1
             continue
-        close = text.find(">>", start + 2)
-        if close < 0:
-            return reserved
-        token = text[start : close + 2]
-        if _placeholder_index(token) is None:
-            cursor = start + 1
-            continue
-        reserved.add(token)
-        cursor = close + 2
+        reserved.add(text[start:end])
+        cursor = end
 
 
 def _placeholder_for(
