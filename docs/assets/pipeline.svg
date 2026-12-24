@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1140" height="740" viewBox="0 0 1140 740" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1140" height="764" viewBox="0 0 1140 764" role="img" aria-labelledby="title desc">
   <title id="title">Ferroguard pipeline</title>
-  <desc id="desc">api.main calls GuardrailsPipeline and guard_context. GuardrailsPipeline runs PIIRedactor, InjectionDetector, OutputValidator, and guard_action, and wraps guard runs with observe_guard. Optional stages are OnnxNameStage and OnnxInjectionStage when use_ml=True, redact_secrets when redact_output=True, and observe_guard when ferroguard[otel] is installed. Checks run in llm_guardrails._core.</desc>
-  <rect width="1140" height="740" rx="16" fill="#f4f6f7" stroke="#d5dce1" stroke-width="2"/>
+  <desc id="desc">api.main calls GuardrailsPipeline and guard_context. GuardrailsPipeline runs PIIRedactor, InjectionDetector, OutputValidator, PiiRestoreGuard, and guard_action, and wraps guard runs with observe_guard. Injection scoring is advisory unless injection_blocking=True. Custom output guards run before restore. guard_action denies by default. Optional stages are OnnxNameStage and OnnxInjectionStage when use_ml=True, redact_secrets when redact_output=True, and observe_guard when ferroguard[otel] is installed. Checks run in llm_guardrails._core.</desc>
+  <rect width="1140" height="764" rx="16" fill="#f4f6f7" stroke="#d5dce1" stroke-width="2"/>
   <text x="36" y="42" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="22" font-weight="600">Ferroguard pipeline</text>
   <text x="36" y="66" fill="#515c64" font-family="Inter, Liberation Sans, sans-serif" font-size="14">Solid paths run by default. Dashed paths are optional.</text>
 
@@ -61,8 +61,9 @@
   <path d="M530 470 V500" fill="none" stroke="#245e78" stroke-width="1.75" marker-end="url(#arrow)"/>
 
   <text x="36" y="580" fill="#515c64" font-family="Inter, Liberation Sans, sans-serif" font-size="13">Rust modules: pii_redactor, injection_detector, secrets, output_validator, action_policy.</text>
-  <text x="36" y="604" fill="#515c64" font-family="Inter, Liberation Sans, sans-serif" font-size="13">observe_guard wraps each pipeline guard run. stream_output checks a tail window and does not restore placeholders.</text>
-  <text x="36" y="628" fill="#515c64" font-family="Inter, Liberation Sans, sans-serif" font-size="13">redact_secrets runs from output redaction when redact_output=True, then calls llm_guardrails._core.</text>
+  <text x="36" y="604" fill="#515c64" font-family="Inter, Liberation Sans, sans-serif" font-size="13">observe_guard wraps each pipeline guard run. Injection scoring is advisory unless injection_blocking=True.</text>
+  <text x="36" y="628" fill="#515c64" font-family="Inter, Liberation Sans, sans-serif" font-size="13">Custom output guards run before PiiRestoreGuard. stream_output scans a bounded tail window and does not restore.</text>
+  <text x="36" y="652" fill="#515c64" font-family="Inter, Liberation Sans, sans-serif" font-size="13">guard_action denies by default. redact_secrets runs when redact_output=True, then calls llm_guardrails._core.</text>
 
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto">

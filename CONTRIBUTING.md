@@ -54,8 +54,11 @@ cargo fmt --manifest-path fuzz/Cargo.toml --check
 cargo clippy --all-targets -- -D warnings
 cargo clippy --all-targets --no-default-features -- -D warnings
 cargo test --no-default-features
+python3 scripts/test_guardrails.py
 python3 scripts/release_subject.py --self-test
 python3 scripts/release_publish.py --self-test
+python3 scripts/release_recover.py --self-test
+python3 scripts/release_sbom.py --self-test
 ```
 
 `uv sync --locked --all-extras` builds the extension and installs the `api`

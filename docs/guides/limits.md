@@ -5,9 +5,12 @@ Ferroguard is a library of heuristics. Use it as one check in your own system.
 - The default install does not call a model. The optional `ml` extra runs two local ONNX stages: the injection classifier and the DistilBERT person-name stage. Neither result decides that a prompt or a reply is safe. `guard_action` is a separate allow or deny for one tool or MCP call. A missing policy denies the call. A policy with `allow_tools` unset denies every tool unless `mcp_tools` lists that server and tool.
 - It does not claim GDPR compliance, SOC 2 coverage, or a benchmark score.
 - PII detection is regex and context rules. It misses text outside those rules and it can redact text you did not expect.
-- Injection detection is a score over known patterns. Novel wording can score under `0.5` and still be unwanted.
+- Injection detection is a score over known patterns. Novel wording can score under `0.5` and still be unwanted. On blind3 the regex score catches encoding tricks and misses override, reveal, persona, authority, and indirect attacks.
 - Injection scoring is advisory by default. `injection_blocking=True` opts into blocking. The optional ONNX injection stage is experimental.
-- Output validation is not a full schema language. `hedging_score` counts hedging phrases. It is not a hallucination detector.
+- `guard_context` still sets `blocked` when any item is an injection. That flag does not change the pipeline default.
+- `guard_action` is deny-by-default. It checks only arguments whose `arg_types` the policy declares. It does not decide that the tool itself is safe to run.
+- PII coverage is eight labels. Phone coverage includes `+353` and `+44`. IBAN coverage is Irish only. Other country IBANs are not redacted.
+- Output validation is not a full schema language. `hedging_score` counts hedging phrases. It is not a hallucination detector. `PostProcessResult.blocked` is true when an output guard stops the call.
 
 ## HTTP demo
 

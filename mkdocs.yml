@@ -1,8 +1,8 @@
 site_name: Ferroguard
 site_description: >-
   PII and secrets redaction, prompt injection scoring with an optional ONNX
-  stage, a guard_action tool and MCP policy, and output checks, and
-  optional OpenTelemetry spans.
+  stage, a guard_action tool and MCP policy, output checks, and optional
+  OpenTelemetry spans.
 site_url: https://melroyanthony.github.io/llm-guardrails/
 site_author: Melroy Anthony
 repo_url: https://github.com/melroyanthony/llm-guardrails
