@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.10.0](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.10.0) (2026-12-24)
+
 ### Features
 
 * feat(evals): add evals/v2 harness, gates, and audits
