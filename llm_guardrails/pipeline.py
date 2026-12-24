@@ -241,13 +241,19 @@ class GuardrailsPipeline:
     # Pre-processing (input guardrails)
     # ------------------------------------------------------------------
 
-    def pre_process(self, text: str) -> PreProcessResult:
+    def pre_process(
+        self,
+        text: str,
+        pii_mapping: dict[str, str] | None = None,
+    ) -> PreProcessResult:
         """Run input-side guards in registry order.
 
         Built-in PII redaction runs before injection detection when both
         are enabled. A later guard can still block a clean injection score.
+        Pass ``pii_mapping`` from an earlier turn to keep placeholders
+        stable across a conversation.
         """
-        context = self._context()
+        context = self._context(pii_mapping)
         sanitised, results, blocked = self._run(GuardStage.INPUT, text, context, restore=False)
         injection = empty_injection()
         for result in results:
@@ -261,9 +267,13 @@ class GuardrailsPipeline:
             blocked=blocked,
         )
 
-    async def pre_process_async(self, text: str) -> PreProcessResult:
+    async def pre_process_async(
+        self,
+        text: str,
+        pii_mapping: dict[str, str] | None = None,
+    ) -> PreProcessResult:
         """Async ``pre_process``. The result matches the sync call."""
-        return await run_blocking(self.pre_process, text)
+        return await run_blocking(self.pre_process, text, pii_mapping)
 
     # ------------------------------------------------------------------
     # Post-processing (output guardrails)
