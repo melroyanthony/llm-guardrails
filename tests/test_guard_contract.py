@@ -70,7 +70,10 @@ def test_pipeline_and_guard_signatures_match_v038():
         ("redact_output", False),
         ("action_policy", None),
     ]
-    assert _kinds(GuardrailsPipeline.pre_process) == [("text", inspect.Parameter.empty)]
+    assert _kinds(GuardrailsPipeline.pre_process) == [
+        ("text", inspect.Parameter.empty),
+        ("pii_mapping", None),
+    ]
     assert _kinds(GuardrailsPipeline.post_process) == [
         ("text", inspect.Parameter.empty),
         ("pii_mapping", None),

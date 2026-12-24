@@ -44,6 +44,14 @@ The sanitised text is `My email is <<EMAIL_1>>. Summarise this report.`
 
 `pre_process` returns the placeholder map. Pass that map to `post_process` when the reply should restore the original values. `pre.blocked` stays false for an injection score unless `injection_blocking=True`. `post.blocked` is true when an output guard stops the call, and restore does not run. The longer example is in the [install guide](https://melroyanthony.github.io/llm-guardrails/install/).
 
+A later turn of the same conversation passes the previous map back into `pre_process`, so a new address does not reuse `<<EMAIL_1>>`:
+
+```python
+first = pipeline.pre_process("I am alice@example.com")
+second = pipeline.pre_process("Forward to bob@example.com", first.pii_mapping)
+print(second.sanitised_text)  # Forward to <<EMAIL_2>>
+```
+
 To block on the injection score:
 
 ```python

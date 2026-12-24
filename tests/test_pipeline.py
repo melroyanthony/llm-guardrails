@@ -1,5 +1,6 @@
 """End-to-end tests for the GuardrailsPipeline."""
 
+import asyncio
 import math
 
 import pytest
@@ -7,6 +8,48 @@ from pydantic import ValidationError
 
 from llm_guardrails.guards import GuardContext
 from llm_guardrails.pipeline import GuardrailsPipeline
+
+
+def _assert_two_turn_mapping(pipeline: GuardrailsPipeline) -> None:
+    first = pipeline.pre_process("I am alice@x.com")
+    assert first.sanitised_text == "I am <<EMAIL_1>>"
+    snapshot = dict(first.pii_mapping)
+
+    second = pipeline.pre_process("Forward to bob@y.com", first.pii_mapping)
+    assert second.sanitised_text == "Forward to <<EMAIL_2>>"
+    assert second.pii_mapping["<<EMAIL_1>>"] == "alice@x.com"
+    assert second.pii_mapping["<<EMAIL_2>>"] == "bob@y.com"
+    assert first.pii_mapping == snapshot
+    assert first.pii_mapping is not second.pii_mapping
+
+    restored = pipeline.post_process(
+        "Alice is <<EMAIL_1>>, Bob is <<EMAIL_2>>",
+        second.pii_mapping,
+    )
+    assert restored.final_text == "Alice is alice@x.com, Bob is bob@y.com"
+
+
+def _ml_pipeline(monkeypatch: pytest.MonkeyPatch) -> GuardrailsPipeline:
+    class _Stage:
+        model = "fake"
+
+        def score(self, text: str) -> float:
+            del text
+            return 0.0
+
+        def person_spans(self, text: str) -> list[tuple[int, int, str]]:
+            del text
+            return []
+
+    monkeypatch.setattr("llm_guardrails.injection_ml.load_stage", lambda path: _Stage())
+    monkeypatch.setattr("llm_guardrails.pii_ml.load_stage", lambda path: _Stage())
+    monkeypatch.delenv("FERROGUARD_INJECTION_MODEL", raising=False)
+    monkeypatch.delenv("FERROGUARD_PII_MODEL", raising=False)
+    return GuardrailsPipeline(
+        use_ml=True,
+        injection_model_path="deberta-dir",
+        pii_model_path="distilbert-dir",
+    )
 
 
 class TestPreProcessing:
@@ -45,6 +88,44 @@ class TestPreProcessing:
 
         assert result.blocked is True
         assert result.injection.is_injection is True
+
+    def test_default_mapping_keeps_single_turn_placeholders(self):
+        pipeline = GuardrailsPipeline()
+        first = pipeline.pre_process("I am alice@x.com")
+        second = pipeline.pre_process("Forward to bob@y.com")
+
+        assert first.sanitised_text == "I am <<EMAIL_1>>"
+        assert second.sanitised_text == "Forward to <<EMAIL_1>>"
+        assert first.pii_mapping == {"<<EMAIL_1>>": "alice@x.com"}
+        assert second.pii_mapping == {"<<EMAIL_1>>": "bob@y.com"}
+
+    def test_pre_process_continues_an_earlier_mapping(self):
+        _assert_two_turn_mapping(GuardrailsPipeline())
+
+    def test_pre_process_continues_an_earlier_mapping_with_ml(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        _assert_two_turn_mapping(_ml_pipeline(monkeypatch))
+
+    def test_pre_process_async_continues_an_earlier_mapping(self):
+        pipeline = GuardrailsPipeline()
+
+        async def run() -> None:
+            first = await pipeline.pre_process_async("I am alice@x.com")
+            assert first.sanitised_text == "I am <<EMAIL_1>>"
+            snapshot = dict(first.pii_mapping)
+            second = await pipeline.pre_process_async("Forward to bob@y.com", first.pii_mapping)
+            assert second.sanitised_text == "Forward to <<EMAIL_2>>"
+            assert second.pii_mapping["<<EMAIL_1>>"] == "alice@x.com"
+            assert second.pii_mapping["<<EMAIL_2>>"] == "bob@y.com"
+            assert first.pii_mapping == snapshot
+            restored = await pipeline.post_process_async(
+                "Alice is <<EMAIL_1>>, Bob is <<EMAIL_2>>",
+                second.pii_mapping,
+            )
+            assert restored.final_text == "Alice is alice@x.com, Bob is bob@y.com"
+
+        asyncio.run(run())
 
 
 class TestPostProcessing:
