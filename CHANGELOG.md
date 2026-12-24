@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.10.0](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.10.0) (2026-12-24)
+
 ### Bug Fixes
 
 * fix(pii): avoid colliding with literal <<LABEL_N>> tokens
