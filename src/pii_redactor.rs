@@ -1006,13 +1006,22 @@ fn parse_link_title(line: &str, start: usize) -> Option<usize> {
     None
 }
 
+/// Block flag for each placeholder, in scan order.
+///
+/// Hidden from the public docs; the fuzz target uses the same `#149` guard
+/// as `pii_restore`. One call replaces a per-placeholder rescan.
+#[doc(hidden)]
+pub fn restore_block_flags(text: &str) -> Vec<bool> {
+    placeholder_block_flags(text)
+}
+
 /// Whether restore leaves the placeholder that opens at `start`.
 ///
 /// Hidden from the public docs; the fuzz target uses the same `#149` guard
 /// as `pii_restore`.
 #[doc(hidden)]
 pub fn restore_blocked_at(text: &str, start: usize) -> bool {
-    let flags = placeholder_block_flags(text);
+    let flags = restore_block_flags(text);
     let mut cursor = 0;
     let mut flag_index = 0;
     while let Some((found, end)) = next_placeholder(text, cursor) {

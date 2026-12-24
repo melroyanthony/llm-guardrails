@@ -6,7 +6,7 @@ Tool-agnostic: nothing here is specific to a particular assistant.
 ## What this repository is
 
 `llm_guardrails` is a Python library. The Rust crate in `src/` implements PII
-redaction, prompt-injection scoring, and output validation, and
+redaction, prompt-injection scoring, output validation, and `guard_action`, and
 PyO3 exports it as `llm_guardrails._core`. The modules under `llm_guardrails/`
 are thin wrappers. `api/` is a FastAPI demo that calls `GuardrailsPipeline`.
 It does not call a model, and it does not read `.env-template`. The demo has
@@ -37,7 +37,14 @@ When an intent matches a skill under `.claude/skills/`, read that skill before a
 - **Rust.** `cargo fmt` and `cargo clippy --all-targets -- -D warnings` must pass. Guard behaviour lives in `src/`. Fallible paths return `Result`. `Regex::new` inside a `Lazy` static may panic: a bad pattern is a programmer error. Do not add `unwrap` on caller input.
 - **Python.** Wrappers stay thin. Detection logic does not move back into `llm_guardrails/`. Tooling is `uv` only. Ruff lints and formats. `target-version` is `py311`. pytest and ruff are the default `dev` dependency group. The `api` extra is FastAPI. `uv sync --locked --all-extras` installs both. There is no `dev` extra.
 - **API.** `api/main.py` calls `GuardrailsPipeline`. It does not grow its own checks and it does not load environment variables. Per-caller PII-store limits use the socket client IP. `X-Forwarded-For` is ignored unless the peer is in the explicit trusted-proxy set.
-- **Release.** A releasable push to `main` opens a release pull request unless every releasable commit since the last tag is `docs`. The highest bump since the last tag wins. `chore(release)` does not bump again. The job commits `🔖 chore(release): vX.Y.Z` on `release/vX.Y.Z` and does not push `main`. A person squash-merges that pull request. That merge starts the workflow again, which tags the commit in the same run, builds the abi3 wheels and sdist, and publishes them to PyPI with trusted publishing. A tag push does not start that work: `GITHUB_TOKEN` would not trigger another workflow.
+- **Release.** A releasable push to `main` opens a release pull request unless every releasable commit since the last tag is `docs`. Skip the PyPI release on a `docs:`-only pull request. The highest bump since the last tag wins. `chore(release)` does not bump again. The job commits `🔖 chore(release): vX.Y.Z` on `release/vX.Y.Z` and does not push `main`. A person squash-merges that pull request. That merge starts the workflow again, which tags the commit in the same run, builds the abi3 wheels and sdist, and publishes them to PyPI with trusted publishing. A tag push does not start that work: `GITHUB_TOKEN` would not trigger another workflow.
+- **Frozen eval set.** Do not edit `evals/v1/` (`blind2`, `blind3`, `cases.jsonl`, `manifest.json`, and the rest of that directory).
+- **PII restore.** `pii_restore` is a single pass. A restored value is not scanned again. Placeholders stay unrestored inside URLs, scheme-less links, Markdown links or images, and HTML attributes.
+- **Actions.** `guard_action` denies by default. A missing policy denies every call. `allow_tools=None` denies every tool unless `mcp_tools` lists that server and tool.
+- **Docs.** Keep `README.md`, `docs/`, and the Mermaid diagrams in sync with the code.
+- **Streams.** In streaming and completion tests, check `event.results[i].text` for raw secrets or PII. Checking only `event.chunk` or `event.text` is not enough.
+- **Rebuild.** After a Rust or Python change, rebuild with `uv run --with maturin maturin develop`. Do not use `uv run maturin develop`. Then run the full `uv run pytest` suite. Do not run a hand-picked subset.
+- **Harness scripts.** When a change touches `scripts/` or `.github/workflows/`, run all five self-tests: `scripts/test_guardrails.py`, `scripts/release_subject.py --self-test`, `scripts/release_publish.py --self-test`, `scripts/release_recover.py --self-test`, and `scripts/release_sbom.py --self-test`.
 
 ## Delivery process
 
@@ -92,15 +99,18 @@ Scopes are warn-level in `.commitlintrc.json`. `feat` bumps minor. A `!` before 
 
 ```bash
 uv sync --locked --all-extras
+uv run --with maturin maturin develop
 uv run ruff check .
 uv run ruff format --check .
 uv run pytest
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
+python3 scripts/test_guardrails.py
 python3 scripts/release_subject.py --self-test
 python3 scripts/release_publish.py --self-test
-python3 scripts/test_guardrails.py
+python3 scripts/release_recover.py --self-test
+python3 scripts/release_sbom.py --self-test
 ```
 
 ## Layout

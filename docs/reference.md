@@ -17,7 +17,7 @@ The public import is `llm_guardrails`. These are the entry points. Behaviour tha
 
 ## Context
 
-`guard_context(items, threshold=0.5)` scores each `document`, `tool`, or `mcp` item with the injection detector. `guard_context_async` matches it. An unknown source, an empty text, an unknown key, or a threshold outside 0 to 1 is rejected before any score is returned.
+`guard_context(items, threshold=0.5)` scores each `document`, `tool`, or `mcp` item with the injection detector. `guard_context_async` matches it. The result still sets `blocked` when any item is an injection. That is separate from pipeline injection scoring, which is advisory unless `injection_blocking=True`. An unknown source, an empty text, an unknown key, or a threshold outside 0 to 1 is rejected before any score is returned.
 
 `GuardContext` is the object a `Guard.check` receives. Its `injection_threshold` is a strict float from 0 to 1, so a bool, NaN, or an out-of-range value is a validation error. `pii_mapping` stays on that context across turns, so a later turn reuses the placeholder already stored for the same value. A new context starts with an empty map.
 

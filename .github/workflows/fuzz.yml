@@ -3,6 +3,11 @@ name: Fuzz
 on:
   push:
     branches: [main]
+  pull_request:
+    paths:
+      - "src/**"
+      - "fuzz/**"
+      - ".github/workflows/fuzz.yml"
   schedule:
     # 03:15 UTC, after the busier midnight window.
     - cron: "15 3 * * *"

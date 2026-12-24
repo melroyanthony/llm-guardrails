@@ -4,7 +4,11 @@
 
 **Rust checks for Python. Install `ferroguard`. Import `llm_guardrails`.**
 
-Ferroguard redacts PII and secrets, scores prompt injection with an optional ONNX stage, and gates tool and MCP calls with `guard_action`. It also validates output, can redact a reply with `redact_output`, and can open OpenTelemetry spans. The FastAPI demo in `api/` does not call a model. It has no authentication. Do not expose it as a public service.
+Ferroguard keeps conversation-scoped PII on the caller's machine. It replaces matched values with placeholders, returns the map to the caller, and restores those values in the reply. The map stays in memory. The library does not write it to disk. The same value reuses one placeholder across turns of one `GuardContext`. A new context starts empty.
+
+Regex injection scoring and `guard_action` are limited checks. Injection scoring misses most blind attacks. On blind3 it catches encoding tricks and misses override, reveal, persona, authority, and indirect attacks. The score is advisory by default. Set `injection_blocking=True` to block when the score reaches the threshold. `guard_action` denies a tool or MCP call unless a policy allows it. A missing policy denies every call. Neither check decides that a prompt or a tool call is safe.
+
+The FastAPI demo in `api/` does not call a model. It has no authentication. Do not expose it as a public service.
 
 [![PyPI](https://img.shields.io/pypi/v/ferroguard?label=PyPI)](https://pypi.org/project/ferroguard/)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/melroyanthony/llm-guardrails/blob/main/LICENSE)
@@ -29,30 +33,35 @@ from llm_guardrails import GuardrailsPipeline
 
 pipeline = GuardrailsPipeline()
 pre = pipeline.pre_process("My email is alice@example.com. Summarise this report.")
-if pre.blocked:
-    print(pre.injection.matched_rules)
-else:
-    print(pre.sanitised_text)
-    post = pipeline.post_process("Paris is the capital of France.", pre.pii_mapping)
-    print(post.final_text)
+print(pre.sanitised_text)
+print(pre.injection.score, pre.injection.is_injection, pre.blocked)
+post = pipeline.post_process("Paris is the capital of France.", pre.pii_mapping)
+print(post.final_text)
+print(post.blocked, post.validation.hedging_score)
 ```
 
 The sanitised text is `My email is <<EMAIL_1>>. Summarise this report.`
 
-`pre_process` returns the placeholder map. Pass that map to `post_process` when the reply should restore the original values. A blocked prompt sets `pre.blocked`. The longer example is in the [install guide](https://melroyanthony.github.io/llm-guardrails/install/).
+`pre_process` returns the placeholder map. Pass that map to `post_process` when the reply should restore the original values. `pre.blocked` stays false for an injection score unless `injection_blocking=True`. `post.blocked` is true when an output guard stops the call, and restore does not run. The longer example is in the [install guide](https://melroyanthony.github.io/llm-guardrails/install/).
+
+To block on the injection score:
+
+```python
+pipeline = GuardrailsPipeline(injection_blocking=True)
+```
 
 ## ⚡ What It Checks
 
 | Check | Scope | Notes |
 | --- | --- | --- |
-| PII | Input, and output when `redact_output=True` | Eight labels. Placeholders restore from the caller map |
+| PII | Input, and output when `redact_output=True` | Eight labels. Placeholders restore from the caller map. Phones include `+353` and `+44`. An Irish IBAN must pass mod-97 |
 | Secrets | Output when `redact_output=True` | Structured keys, tokens, JWTs, and private-key blocks |
-| Injection | Prompt, plus `guard_context` | Regex score, advisory by default. Optional experimental ONNX stage takes the max |
-| `guard_action` | One tool or MCP call | Allow or deny. A missing policy, or `allow_tools` left unset, denies the call |
-| Output | Reply | Max length, top-level JSON type, keywords, and `hedging_score`. `redact_output` is off by default |
+| Injection | Prompt, plus `guard_context` | Regex score, advisory by default. Optional experimental ONNX stage takes the max. `guard_context` still sets `blocked` when any item is an injection |
+| `guard_action` | One tool or MCP call | Deny by default. A missing policy, or `allow_tools` left unset, denies the call. Only declared `arg_types` are checked |
+| Output | Reply | Max length, top-level JSON type, keywords, and `hedging_score`. `PostProcessResult.blocked` reports an output block. `redact_output` is off by default |
 | OpenTelemetry | Pipeline guard calls | `ferroguard[otel]`. No prompt or reply text on the span |
 
-The default pipeline leaves both ONNX stages off. `stream_output` checks a tail window of the reply so far and stops when a guard blocks.
+The default pipeline leaves both ONNX stages off. `stream_output` checks a tail window of the reply so far and stops when a guard blocks. Custom output guards run before `PiiRestoreGuard`.
 
 Regex injection scoring misses most blind attacks. On blind2 it catches encoding tricks and misses override, reveal, persona, authority, and indirect attacks.
 
