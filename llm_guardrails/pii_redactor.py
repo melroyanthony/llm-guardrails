@@ -189,12 +189,22 @@ def regex_spans(
     return pii_regex_spans(text, allow, deny)
 
 
+def _placeholder_label_ok(label: str) -> bool:
+    return (
+        bool(label)
+        and label.isascii()
+        and not any(char in "<>" or char.isspace() for char in label)
+    )
+
+
 def _placeholder_index(placeholder: str) -> tuple[str, int] | None:
     if not (placeholder.startswith("<<") and placeholder.endswith(">>")):
         return None
     inner = placeholder[2:-2]
     label, separator, number = inner.rpartition("_")
-    if not separator or not number.isascii() or not number.isdigit():
+    if not separator or not _placeholder_label_ok(label):
+        return None
+    if not number or not number.isascii() or not number.isdigit():
         return None
     return label, int(number)
 
@@ -214,19 +224,61 @@ def _seed_maps(
     return mapping, reverse, counters
 
 
+def _placeholder_end_at(text: str, start: int) -> int | None:
+    """Return the end of a ``<<LABEL_N>>`` token at ``start``, if one opens there."""
+    if start + 1 >= len(text) or text[start] != "<" or text[start + 1] != "<":
+        return None
+    if start + 2 < len(text) and text[start + 2] == "<":
+        return None
+    cursor = start + 2
+    while cursor < len(text):
+        char = text[cursor]
+        if char == ">":
+            if cursor + 1 < len(text) and text[cursor + 1] == ">":
+                end = cursor + 2
+                if _placeholder_index(text[start:end]) is None:
+                    return None
+                return end
+            return None
+        if not char.isascii() or char in "<>" or char.isspace():
+            return None
+        cursor += 1
+    return None
+
+
+def _literal_placeholders(text: str) -> set[str]:
+    """Return every ``<<LABEL_N>>`` token that restore would scan in ``text``."""
+    reserved: set[str] = set()
+    cursor = 0
+    while True:
+        start = text.find("<<", cursor)
+        if start < 0:
+            return reserved
+        end = _placeholder_end_at(text, start)
+        if end is None:
+            cursor = start + 1
+            continue
+        reserved.add(text[start:end])
+        cursor = end
+
+
 def _placeholder_for(
     label: str,
     matched: str,
     reverse: dict[str, str],
     counters: dict[str, int],
+    reserved: set[str],
 ) -> str:
     found = reverse.get(matched)
     if found is not None:
         return found
-    counters[label] = counters.get(label, 0) + 1
-    placeholder = f"<<{label}_{counters[label]}>>"
-    reverse[matched] = placeholder
-    return placeholder
+    while True:
+        counters[label] = counters.get(label, 0) + 1
+        placeholder = f"<<{label}_{counters[label]}>>"
+        if placeholder not in reserved:
+            reserved.add(placeholder)
+            reverse[matched] = placeholder
+            return placeholder
 
 
 def _redact_with_names(
@@ -245,15 +297,17 @@ def _redact_with_names(
                 continue
             spans.append((start, end, "NAME", matched))
     mapping, reverse, counters = _seed_maps(existing_mapping)
+    reserved = _literal_placeholders(text)
+    reserved.update(mapping)
     numbered: list[tuple[int, int, str]] = []
     for start, end, label, matched in regex_only:
-        placeholder = _placeholder_for(label, matched, reverse, counters)
+        placeholder = _placeholder_for(label, matched, reverse, counters, reserved)
         mapping[placeholder] = matched
         numbered.append((start, end, placeholder))
     ner_names = [span for span in spans if span not in regex_only]
     ner_names.sort(key=lambda item: (item[0], item[1]))
     for start, end, _label, matched in ner_names:
-        placeholder = _placeholder_for("NAME", matched, reverse, counters)
+        placeholder = _placeholder_for("NAME", matched, reverse, counters, reserved)
         mapping[placeholder] = matched
         numbered.append((start, end, placeholder))
     result = text

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Bug Fixes
+
+* fix(pii): avoid colliding with literal <<LABEL_N>> tokens
+
 ### Breaking changes
 
 * Injection scoring is advisory by default. Set `injection_blocking=True` to block when the score reaches the threshold. The optional ONNX injection stage is experimental and uses the same default.

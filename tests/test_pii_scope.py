@@ -226,10 +226,80 @@ def test_irish_phone_accepts_optional_trunk_zero() -> None:
     assert any(label.startswith("<<PHONE_") for label in mapping)
 
 
+def test_literal_placeholder_does_not_collide_with_a_new_email() -> None:
+    text = "alice@example.com <<EMAIL_1>>"
+    redacted, mapping = PIIRedactor().redact(text)
+    assert redacted == "<<EMAIL_2>> <<EMAIL_1>>"
+    assert mapping == {"<<EMAIL_2>>": "alice@example.com"}
+    assert PIIRedactor.restore(redacted, mapping) == text
+
+
+def test_nested_opener_reserves_the_inner_placeholder() -> None:
+    text = "alice@example.com <<foo <<EMAIL_1>>"
+    redacted, mapping = PIIRedactor().redact(text)
+    assert redacted == "<<EMAIL_2>> <<foo <<EMAIL_1>>"
+    assert mapping == {"<<EMAIL_2>>": "alice@example.com"}
+    assert PIIRedactor.restore(redacted, mapping) == text
+
+
+def test_fuzz_crash_input_round_trips() -> None:
+    text = "<<2@\ufffd//1::"
+    redacted, mapping = PIIRedactor().redact(text)
+    assert "<<IP_ADDRESS_1>>" in redacted
+    assert PIIRedactor.restore(redacted, mapping) == text
+
+
+def test_stray_opener_and_later_closer_do_not_hide_a_placeholder() -> None:
+    from llm_guardrails.pii_redactor import _literal_placeholders
+
+    text = "alice@example.com <<hello world>> <<EMAIL_1>>"
+    redacted, mapping = PIIRedactor().redact(text)
+    assert redacted == "<<EMAIL_2>> <<hello world>> <<EMAIL_1>>"
+    assert mapping == {"<<EMAIL_2>>": "alice@example.com"}
+    assert PIIRedactor.restore(redacted, mapping) == text
+    assert _literal_placeholders(text) == {"<<EMAIL_1>>"}
+    assert _literal_placeholders("<<EMAIL_+1>>") == set()
+
+
+def test_stray_double_bracket_keeps_html_attribute_blocking() -> None:
+    mapping = {"<<EMAIL_1>>": "alice@example.com"}
+    blocked = [
+        '<<a href="<<EMAIL_1>>">',
+        '<<<img src="<<EMAIL_1>>">',
+        "<<a=<<EMAIL_1>>",
+        "<a href=<<EMAIL_1>>>",
+    ]
+    for text in blocked:
+        assert PIIRedactor.restore(text, mapping) == text
+    assert PIIRedactor.restore("keep <<EMAIL_1", mapping) == "keep <<EMAIL_1"
+
+
+def test_literal_placeholder_scan_stops_on_a_stray_opener() -> None:
+    from llm_guardrails.pii_redactor import _literal_placeholders, _placeholder_end_at
+
+    stray = "<<a " * 32 + ">> <<EMAIL_1>>"
+    assert _placeholder_end_at(stray, 0) is None
+    assert _literal_placeholders(stray) == {"<<EMAIL_1>>"}
+    redacted, mapping = PIIRedactor().redact("alice@example.com " + stray)
+    assert mapping == {"<<EMAIL_2>>": "alice@example.com"}
+    assert "<<EMAIL_1>>" in redacted
+    assert PIIRedactor.restore(redacted, mapping) == "alice@example.com " + stray
+
+
+def test_ml_path_literal_placeholder_does_not_collide(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("llm_guardrails.pii_ml.load_stage", lambda path: _EmptyStage())
+    text = "alice@example.com <<EMAIL_1>>"
+    redacted, mapping = PIIRedactor(use_ml=True, model_path="preseeded").redact(text)
+    assert redacted == "<<EMAIL_2>> <<EMAIL_1>>"
+    assert mapping == {"<<EMAIL_2>>": "alice@example.com"}
+    assert PIIRedactor.restore(redacted, mapping) == text
+
+
 def test_placeholder_index_rejects_unicode_digits() -> None:
     from llm_guardrails.pii_redactor import _placeholder_index
 
     assert _placeholder_index("<<EMAIL_²>>") is None
+    assert _placeholder_index("<<EMAIL_+1>>") is None
     assert _placeholder_index("<<EMAIL_2>>") == ("EMAIL", 2)
 
 

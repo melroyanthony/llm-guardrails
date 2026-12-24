@@ -7,12 +7,6 @@ fuzz_target!(|data: &[u8]| {
     let text = String::from_utf8_lossy(data);
     let (redacted, mapping) = redact_text(&text, None, None);
     let restored = pii_restore(&redacted, &mapping);
-    // Placeholders are `<<LABEL_N>>`. An input that already contains `<<`
-    // can collide with one, so the restore contract is only required when
-    // the input has none.
-    if text.contains("<<") {
-        return;
-    }
 
     // Same invariant as the `pii_redactor` property test: a blocked
     // placeholder stays redacted, and an unblocked placeholder restores.

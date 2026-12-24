@@ -428,6 +428,7 @@ pub fn redact_text_from(
     let mut mapping = HashMap::new();
     let mut reverse = HashMap::new();
     let mut counters: HashMap<String, usize> = HashMap::new();
+    let mut reserved = reserved_placeholder_tokens(text, existing);
     if let Some(prior) = existing {
         seed_conversation_maps(prior, &mut mapping, &mut reverse, &mut counters);
     }
@@ -454,7 +455,13 @@ pub fn redact_text_from(
         // Reuse a placeholder when the same value is already mapped.
         let mut replacements: Vec<(usize, usize, String, String)> = Vec::new();
         for (start, end, original) in &matches {
-            let placeholder = placeholder_for(pattern.label, original, &mut reverse, &mut counters);
+            let placeholder = placeholder_for(
+                pattern.label,
+                original,
+                &mut reverse,
+                &mut counters,
+                &mut reserved,
+            );
             replacements.push((*start, *end, placeholder, original.clone()));
         }
 
@@ -486,27 +493,95 @@ fn seed_conversation_maps(
     }
 }
 
+fn reserved_placeholder_tokens(
+    text: &str,
+    existing: Option<&HashMap<String, String>>,
+) -> HashSet<String> {
+    let mut reserved = HashSet::new();
+    let mut cursor = 0;
+    while let Some((start, end)) = next_placeholder(text, cursor) {
+        reserved.insert(text[start..end].to_string());
+        cursor = end;
+    }
+    if let Some(prior) = existing {
+        reserved.extend(prior.keys().cloned());
+    }
+    reserved
+}
+
 fn placeholder_for(
     label: &str,
     original: &str,
     reverse: &mut HashMap<String, String>,
     counters: &mut HashMap<String, usize>,
+    reserved: &mut HashSet<String>,
 ) -> String {
     if let Some(existing) = reverse.get(original) {
         return existing.clone();
     }
     let count = counters.entry(label.to_string()).or_insert(0);
-    *count += 1;
-    let placeholder = format!("<<{label}_{count}>>");
-    reverse.insert(original.to_string(), placeholder.clone());
-    placeholder
+    loop {
+        *count += 1;
+        let placeholder = format!("<<{label}_{count}>>");
+        if reserved.insert(placeholder.clone()) {
+            reverse.insert(original.to_string(), placeholder.clone());
+            return placeholder;
+        }
+    }
+}
+
+fn placeholder_label_byte_ok(byte: u8) -> bool {
+    byte.is_ascii() && byte != b'<' && byte != b'>' && !byte.is_ascii_whitespace()
+}
+
+fn placeholder_number_ok(number: &str) -> bool {
+    !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 fn placeholder_label_index(placeholder: &str) -> Option<(String, usize)> {
     let inner = placeholder.strip_prefix("<<")?.strip_suffix(">>")?;
     let (label, number) = inner.rsplit_once('_')?;
+    if label.is_empty() || !label.bytes().all(placeholder_label_byte_ok) {
+        return None;
+    }
+    // `usize` parsing accepts a leading `+`. Placeholder numbers are ASCII digits only.
+    if !placeholder_number_ok(number) {
+        return None;
+    }
     let index = number.parse().ok()?;
     Some((label.to_string(), index))
+}
+
+/// True when `text[start..end]` is a `<<LABEL_N>>` token.
+fn placeholder_span_is_token(text: &str, start: usize, end: usize) -> bool {
+    placeholder_label_index(&text[start..end]).is_some()
+}
+
+/// End of a `<<LABEL_N>>` token that opens at `index`, if one is present.
+///
+/// The scan stops at the first byte that cannot belong to the token, so a
+/// stray `<<` does not search the rest of the text for `>>`.
+fn placeholder_end_at(text: &str, index: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    if !placeholder_opens_at(bytes, index) {
+        return None;
+    }
+    let mut cursor = index + 2;
+    while cursor < bytes.len() {
+        let byte = bytes[cursor];
+        if byte == b'>' {
+            if cursor + 1 < bytes.len() && bytes[cursor + 1] == b'>' {
+                let end = cursor + 2;
+                return placeholder_span_is_token(text, index, end).then_some(end);
+            }
+            return None;
+        }
+        if !placeholder_label_byte_ok(byte) {
+            return None;
+        }
+        cursor += 1;
+    }
+    None
 }
 
 /// Redact PII from text, returning (redacted_text, {placeholder: original}).
@@ -630,16 +705,17 @@ fn placeholder_opens_at(bytes: &[u8], index: usize) -> bool {
 /// Next `<<LABEL_N>>` span at or after `cursor`.
 ///
 /// A run of `<` opens on the last `<<` before the label, so `<<<EMAIL_1>>`
-/// is `"<"` plus the placeholder. Hidden from the public docs; the fuzz
-/// target uses the same scan as restore.
+/// is `"<"` plus the placeholder. Only a real `<<LABEL_N>>` token counts:
+/// an ASCII label, `_`, and non-empty ASCII digits. A stray `<<` or a
+/// malformed span such as `<<2@//1::` does not swallow a later `>>`.
+/// Hidden from the public docs; the fuzz target uses the same scan as restore.
 #[doc(hidden)]
 pub fn next_placeholder(text: &str, cursor: usize) -> Option<(usize, usize)> {
     let bytes = text.as_bytes();
     let mut index = cursor;
     while index + 1 < bytes.len() {
-        if placeholder_opens_at(bytes, index) {
-            let close = text[index + 2..].find(">>")?;
-            return Some((index, index + 2 + close + 2));
+        if let Some(end) = placeholder_end_at(text, index) {
+            return Some((index, end));
         }
         index += 1;
     }
@@ -659,24 +735,21 @@ fn placeholder_block_flags(text: &str) -> Vec<bool> {
     let mut index = 0usize;
 
     while index < bytes.len() {
-        if placeholder_opens_at(bytes, index) {
-            if let Some(close) = text[index + 2..].find(">>") {
-                let end = index + 2 + close + 2;
-                while range_index < ref_ranges.len() && ref_ranges[range_index].1 <= index {
-                    range_index += 1;
-                }
-                let in_ref = range_index < ref_ranges.len()
-                    && index >= ref_ranges[range_index].0
-                    && index < ref_ranges[range_index].1;
-                let prefix = &text[token_start..index];
-                if !token_blocked && url_prefix_blocks(prefix) {
-                    token_blocked = true;
-                }
-                flags.push(html.blocks_restore() || md_depth > 0 || in_ref || token_blocked);
-                index = end;
-                slash_run = 0;
-                continue;
+        if let Some(end) = placeholder_end_at(text, index) {
+            while range_index < ref_ranges.len() && ref_ranges[range_index].1 <= index {
+                range_index += 1;
             }
+            let in_ref = range_index < ref_ranges.len()
+                && index >= ref_ranges[range_index].0
+                && index < ref_ranges[range_index].1;
+            let prefix = &text[token_start..index];
+            if !token_blocked && url_prefix_blocks(prefix) {
+                token_blocked = true;
+            }
+            flags.push(html.blocks_restore() || md_depth > 0 || in_ref || token_blocked);
+            index = end;
+            slash_run = 0;
+            continue;
         }
 
         let byte = bytes[index];
@@ -1115,6 +1188,176 @@ mod tests {
         assert_eq!(redacted, "Mail <<EMAIL_2>> and <<EMAIL_1>>.");
         assert_eq!(mapping["<<EMAIL_1>>"], "alice@example.com");
         assert_eq!(mapping["<<EMAIL_2>>"], "bob@example.org");
+    }
+
+    #[test]
+    fn literal_placeholder_does_not_collide_with_a_new_value() {
+        let text = "alice@example.com <<EMAIL_1>>";
+        let (redacted, mapping) = redact(text);
+        assert_eq!(redacted, "<<EMAIL_2>> <<EMAIL_1>>");
+        assert_eq!(mapping["<<EMAIL_2>>"], "alice@example.com");
+        assert!(!mapping.contains_key("<<EMAIL_1>>"));
+        assert_eq!(pii_restore(&redacted, &mapping), text);
+    }
+
+    #[test]
+    fn literal_placeholder_gaps_and_repeats_stay_reserved() {
+        let text = "<<EMAIL_1>> alice@example.com <<EMAIL_1>> <<EMAIL_3>> bob@example.org";
+        let (redacted, mapping) = redact(text);
+        assert_eq!(
+            redacted,
+            "<<EMAIL_1>> <<EMAIL_2>> <<EMAIL_1>> <<EMAIL_3>> <<EMAIL_4>>"
+        );
+        assert_eq!(mapping["<<EMAIL_2>>"], "alice@example.com");
+        assert_eq!(mapping["<<EMAIL_4>>"], "bob@example.org");
+        assert!(!mapping.contains_key("<<EMAIL_1>>"));
+        assert!(!mapping.contains_key("<<EMAIL_3>>"));
+        assert_eq!(pii_restore(&redacted, &mapping), text);
+    }
+
+    #[test]
+    fn cross_turn_literal_placeholder_avoids_prior_and_literal_keys() {
+        let first = redact("<<EMAIL_1>> alice@example.com");
+        assert_eq!(first.0, "<<EMAIL_1>> <<EMAIL_2>>");
+        assert_eq!(first.1["<<EMAIL_2>>"], "alice@example.com");
+        let (redacted, mapping) =
+            redact_text_from("<<EMAIL_1>> bob@example.org", None, None, Some(&first.1));
+        assert_eq!(redacted, "<<EMAIL_1>> <<EMAIL_3>>");
+        assert_eq!(mapping["<<EMAIL_2>>"], "alice@example.com");
+        assert_eq!(mapping["<<EMAIL_3>>"], "bob@example.org");
+        assert!(!mapping.contains_key("<<EMAIL_1>>"));
+        assert_eq!(
+            pii_restore(&redacted, &mapping),
+            "<<EMAIL_1>> bob@example.org"
+        );
+    }
+
+    #[test]
+    fn adjacent_brackets_reserve_the_recognized_placeholder() {
+        let text = "alice@example.com <<<EMAIL_1>>";
+        let (redacted, mapping) = redact(text);
+        assert_eq!(redacted, "<<EMAIL_2>> <<<EMAIL_1>>");
+        assert_eq!(mapping["<<EMAIL_2>>"], "alice@example.com");
+        assert_eq!(pii_restore(&redacted, &mapping), text);
+    }
+
+    #[test]
+    fn malformed_angle_prose_still_round_trips() {
+        for text in [
+            "<::",
+            "<<not_a_token",
+            "keep <<not_a_token>> and alice@example.com",
+        ] {
+            let (redacted, mapping) = redact(text);
+            assert_eq!(
+                pii_restore(&redacted, &mapping),
+                text,
+                "{text} -> {redacted}"
+            );
+        }
+        let (redacted, mapping) = redact("keep <<not_a_token>> and alice@example.com");
+        assert_eq!(redacted, "keep <<not_a_token>> and <<EMAIL_1>>");
+        assert_eq!(mapping["<<EMAIL_1>>"], "alice@example.com");
+    }
+
+    #[test]
+    fn malformed_opener_does_not_swallow_a_later_placeholder() {
+        let text = "<<2@\u{fffd}//1::";
+        let (redacted, mapping) = redact(text);
+        assert!(
+            redacted.contains("<<IP_ADDRESS_1>>"),
+            "{text} -> {redacted}"
+        );
+        assert_eq!(pii_restore(&redacted, &mapping), text);
+
+        let nested = "<<foo <<EMAIL_1>> alice@example.com";
+        let (nested_redacted, nested_mapping) = redact(nested);
+        assert_eq!(nested_redacted, "<<foo <<EMAIL_1>> <<EMAIL_2>>");
+        assert_eq!(nested_mapping["<<EMAIL_2>>"], "alice@example.com");
+        assert!(!nested_mapping.contains_key("<<EMAIL_1>>"));
+        assert_eq!(pii_restore(&nested_redacted, &nested_mapping), nested);
+        assert_eq!(
+            next_placeholder(&nested_redacted, 0),
+            Some((6, 17)),
+            "the inner <<EMAIL_1>> is the first real placeholder"
+        );
+
+        let stray = "<<hello world>> <<EMAIL_1>>";
+        assert_eq!(next_placeholder(stray, 0), Some((16, 27)));
+        assert_eq!(next_placeholder("<<EMAIL_+1>>", 0), None);
+        assert!(placeholder_label_index("<<EMAIL_+1>>").is_none());
+        assert_eq!(next_placeholder("keep <<EMAIL_1", 0), None);
+
+        for text in [
+            "<<<EMAIL_1>>",
+            "<<EMAIL_1>>",
+            "<<EMAIL_+1>>",
+            "<<2@//1::",
+            "<<a=<<EMAIL_1>>",
+        ] {
+            let mut spans = Vec::new();
+            let mut cursor = 0;
+            while let Some((start, end)) = next_placeholder(text, cursor) {
+                spans.push((start, end));
+                cursor = end;
+            }
+            assert_eq!(
+                restore_block_flags(text).len(),
+                spans.len(),
+                "flags and next_placeholder drifted on {text}"
+            );
+        }
+        assert_eq!(next_placeholder("<<<EMAIL_1>>", 0), Some((1, 12)));
+        assert_eq!(next_placeholder("<<EMAIL_1>>", 0), Some((0, 11)));
+        assert_eq!(placeholder_end_at("<<a <<EMAIL_1>>", 0), None);
+    }
+
+    #[test]
+    fn stray_double_bracket_keeps_html_attribute_blocking() {
+        let mapping = sample_map();
+        for text in [
+            "<<a href=\"<<EMAIL_1>>\">",
+            "<<<img src=\"<<EMAIL_1>>\">",
+            "<<a=<<EMAIL_1>>",
+        ] {
+            let flags = restore_block_flags(text);
+            assert_eq!(flags, vec![true], "{text}");
+            assert_eq!(pii_restore(text, &mapping), text, "{text}");
+        }
+
+        let text = "<<a=<<EMAIL_1>>";
+        assert_eq!(next_placeholder(text, 0), Some((4, 15)));
+        let flags = restore_block_flags(text);
+        let restored = pii_restore(text, &mapping);
+
+        // Same oracle as `fuzz/fuzz_targets/pii.rs`.
+        let mut cursor = 0;
+        let mut expected = String::new();
+        let mut flag_index = 0;
+        let mut blocked_any = false;
+        while let Some((start, end)) = next_placeholder(text, cursor) {
+            expected.push_str(&text[cursor..start]);
+            let placeholder = &text[start..end];
+            let blocked = flags.get(flag_index).copied().unwrap_or(false);
+            flag_index += 1;
+            match mapping.get(placeholder) {
+                Some(_) if blocked => {
+                    blocked_any = true;
+                    expected.push_str(placeholder);
+                }
+                Some(original) => expected.push_str(original),
+                None => expected.push_str(placeholder),
+            }
+            cursor = end;
+        }
+        expected.push_str(&text[cursor..]);
+        assert_eq!(restored, expected);
+        assert!(blocked_any);
+        assert_eq!(
+            pii_restore("<a href=<<EMAIL_1>>>", &mapping),
+            "<a href=<<EMAIL_1>>>"
+        );
+        assert_eq!(pii_restore("keep <<EMAIL_1", &mapping), "keep <<EMAIL_1");
     }
 
     #[test]
