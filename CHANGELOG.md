@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.10.0](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.10.0) (2026-12-24)
+
 ### Breaking changes
 
 * Injection scoring is advisory by default. Set `injection_blocking=True` to block when the score reaches the threshold. The optional ONNX injection stage is experimental and uses the same default.
