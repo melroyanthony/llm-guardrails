@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Features
+
+* feat(evals): add evals/v2 harness, gates, and audits
+
 ### Bug Fixes
 
 * fix(pii): avoid colliding with literal <<LABEL_N>> tokens
