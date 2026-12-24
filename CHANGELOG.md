@@ -8,6 +8,12 @@
 * Bias scoring is removed. `BiasScorer`, `bias_score`, `post.bias`, and the demo `bias_score` and `bias_flags` fields are gone.
 * `hallucination_score` is renamed to `hedging_score`. `check_hallucination` is `check_hedging`, and `hallucination_threshold` is `hedging_threshold`. There is no alias.
 
+## [0.9.0](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.9.0) (2026-12-23)
+
+### Breaking changes
+
+* fix(action)!: close guard_action bypasses and default-deny
+
 ## [0.8.9](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.8.9) (2026-12-23)
 
 ### Chores
