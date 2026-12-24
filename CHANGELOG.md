@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Breaking changes
+
+* Injection scoring is advisory by default. Set `injection_blocking=True` to block when the score reaches the threshold. The optional ONNX injection stage is experimental and uses the same default.
+* Bias scoring is removed. `BiasScorer`, `bias_score`, `post.bias`, and the demo `bias_score` and `bias_flags` fields are gone.
+* `hallucination_score` is renamed to `hedging_score`. `check_hallucination` is `check_hedging`, and `hallucination_threshold` is `hedging_threshold`. There is no alias.
+
 ## [0.9.0](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.9.0) (2026-12-23)
 
 ### Breaking changes

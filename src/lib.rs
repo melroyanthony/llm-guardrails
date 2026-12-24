@@ -1,5 +1,4 @@
 mod action_policy;
-mod bias_scorer;
 mod injection_detector;
 mod output_validator;
 mod pii_redactor;
@@ -8,7 +7,6 @@ mod pybatch;
 mod secrets;
 
 pub use action_policy::evaluate_action;
-pub use bias_scorer::{bias_score, bias_score_batch};
 pub use injection_detector::{
     injection_analyse, injection_analyse_batch, injection_candidate_score,
     injection_candidate_score_batch, injection_score, injection_score_batch,
@@ -72,8 +70,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         injection_detector::injection_list_rules,
         m
     )?)?;
-    m.add_function(wrap_pyfunction!(bias_scorer::bias_score_py, m)?)?;
-    m.add_function(wrap_pyfunction!(bias_scorer::bias_score_batch_py, m)?)?;
     m.add_function(wrap_pyfunction!(output_validator::output_validate, m)?)?;
     m.add_function(wrap_pyfunction!(
         output_validator::output_validate_batch,

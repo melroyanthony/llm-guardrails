@@ -8,7 +8,6 @@ import time
 
 import pytest
 
-from llm_guardrails.bias_scorer import BiasScorer
 from llm_guardrails.guards import Guard, GuardContext, GuardRegistry, GuardResult, GuardStage
 from llm_guardrails.injection_detector import InjectionDetector
 from llm_guardrails.output_validator import OutputValidator, ValidationRules
@@ -55,12 +54,6 @@ def test_async_guard_methods_match_sync():
         detector.analyse(text).model_dump()
     ]
     assert asyncio.run(detector.list_rules_async()) == detector.list_rules()
-
-    scorer = BiasScorer()
-    assert asyncio.run(scorer.score_async(text)).model_dump() == scorer.score(text).model_dump()
-    assert [item.model_dump() for item in asyncio.run(scorer.score_batch_async([text]))] == [
-        scorer.score(text).model_dump()
-    ]
 
     validator = OutputValidator()
     rules = ValidationRules(max_length=12, required_keywords=["capital"])

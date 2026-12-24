@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1140" height="740" viewBox="0 0 1140 740" role="img" aria-labelledby="title desc">
   <title id="title">Ferroguard pipeline</title>
-  <desc id="desc">api.main calls GuardrailsPipeline and guard_context. GuardrailsPipeline runs PIIRedactor, InjectionDetector, OutputValidator, BiasScorer, and guard_action, and wraps guard runs with observe_guard. Optional stages are OnnxNameStage and OnnxInjectionStage when use_ml=True, redact_secrets when redact_output=True, and observe_guard when ferroguard[otel] is installed. Checks run in llm_guardrails._core.</desc>
+  <desc id="desc">api.main calls GuardrailsPipeline and guard_context. GuardrailsPipeline runs PIIRedactor, InjectionDetector, OutputValidator, and guard_action, and wraps guard runs with observe_guard. Optional stages are OnnxNameStage and OnnxInjectionStage when use_ml=True, redact_secrets when redact_output=True, and observe_guard when ferroguard[otel] is installed. Checks run in llm_guardrails._core.</desc>
   <rect width="1140" height="740" rx="16" fill="#f4f6f7" stroke="#d5dce1" stroke-width="2"/>
   <text x="36" y="42" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="22" font-weight="600">Ferroguard pipeline</text>
   <text x="36" y="66" fill="#515c64" font-family="Inter, Liberation Sans, sans-serif" font-size="14">Solid paths run by default. Dashed paths are optional.</text>
@@ -28,8 +28,6 @@
   <text x="280" y="295" text-anchor="middle" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="14">InjectionDetector</text>
   <rect x="460" y="268" width="180" height="42" rx="8" fill="#ffffff" stroke="#3d545f" stroke-width="1.5"/>
   <text x="550" y="295" text-anchor="middle" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="14">OutputValidator</text>
-  <rect x="680" y="268" width="150" height="42" rx="8" fill="#ffffff" stroke="#3d545f" stroke-width="1.5"/>
-  <text x="755" y="295" text-anchor="middle" fill="#1b1f24" font-family="Inter, Liberation Sans, sans-serif" font-size="14">BiasScorer</text>
 
   <path d="M250 138 V156 H98 V268" fill="none" stroke="#245e78" stroke-width="1.75" marker-end="url(#arrow)"/>
   <path d="M396 138 V289 H380" fill="none" stroke="#245e78" stroke-width="1.75" marker-end="url(#arrow)"/>
@@ -62,7 +60,7 @@
   <path d="M20 470 H1116" fill="none" stroke="#245e78" stroke-width="1.75"/>
   <path d="M530 470 V500" fill="none" stroke="#245e78" stroke-width="1.75" marker-end="url(#arrow)"/>
 
-  <text x="36" y="580" fill="#515c64" font-family="Inter, Liberation Sans, sans-serif" font-size="13">Rust modules: pii_redactor, injection_detector, secrets, output_validator, bias_scorer, action_policy.</text>
+  <text x="36" y="580" fill="#515c64" font-family="Inter, Liberation Sans, sans-serif" font-size="13">Rust modules: pii_redactor, injection_detector, secrets, output_validator, action_policy.</text>
   <text x="36" y="604" fill="#515c64" font-family="Inter, Liberation Sans, sans-serif" font-size="13">observe_guard wraps each pipeline guard run. stream_output checks a tail window and does not restore placeholders.</text>
   <text x="36" y="628" fill="#515c64" font-family="Inter, Liberation Sans, sans-serif" font-size="13">redact_secrets runs from output redaction when redact_output=True, then calls llm_guardrails._core.</text>
 

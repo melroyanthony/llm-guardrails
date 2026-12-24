@@ -192,7 +192,6 @@ def test_default_pipeline_does_not_import_the_ml_modules(monkeypatch: pytest.Mon
         "pii",
         "injection",
         "output_validation",
-        "bias",
         "pii_restore",
     ]
 

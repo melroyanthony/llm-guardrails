@@ -17,7 +17,7 @@ def _validation(event):
 
 def test_blocked_keyword_split_across_chunks_is_reported():
     pipeline = GuardrailsPipeline(
-        validation_rules=ValidationRules(blocked_keywords=["SECRET"], check_hallucination=False)
+        validation_rules=ValidationRules(blocked_keywords=["SECRET"], check_hedging=False)
     )
     events = list(pipeline.stream_output(["hello SEC", "RET world"]))
     assert "SECRET" not in events[0].text
@@ -27,7 +27,7 @@ def test_blocked_keyword_split_across_chunks_is_reported():
 
 def test_required_keyword_split_across_chunks_is_found_at_the_end():
     pipeline = GuardrailsPipeline(
-        validation_rules=ValidationRules(required_keywords=["Paris"], check_hallucination=False)
+        validation_rules=ValidationRules(required_keywords=["Paris"], check_hedging=False)
     )
     events = list(pipeline.stream_output(["The capital is Par", "is."]))
     assert any(issue.rule == "required_keyword" for issue in _validation(events[0]).issues)
@@ -43,7 +43,7 @@ def test_detect_mode_yields_each_chunk_immediately():
 
 def test_holdback_releases_the_tail_only_when_the_stream_ends():
     pipeline = GuardrailsPipeline(
-        validation_rules=ValidationRules(blocked_keywords=["SECRET"], check_hallucination=False)
+        validation_rules=ValidationRules(blocked_keywords=["SECRET"], check_hedging=False)
     )
     events = list(pipeline.stream_output(["SEC", "RET"], mode="holdback"))
     assert len(events) == 1
@@ -77,7 +77,7 @@ def test_holdback_does_not_release_a_blocking_tail():
 
 
 def test_stream_window_stays_bounded_until_the_final_check(monkeypatch):
-    pipeline = GuardrailsPipeline(validation_rules=ValidationRules(check_hallucination=False))
+    pipeline = GuardrailsPipeline(validation_rules=ValidationRules(check_hedging=False))
     seen: list[int] = []
     original = OutputValidationGuard.check
 
@@ -100,7 +100,7 @@ def test_incremental_consumer_sees_the_completion_check():
     pipeline = GuardrailsPipeline(
         validation_rules=ValidationRules(
             json_schema={"type": "object", "required": ["ok"]},
-            check_hallucination=False,
+            check_hedging=False,
         )
     )
     seen = []
@@ -142,12 +142,12 @@ def test_holdback_withholds_a_tail_that_blocks_only_on_the_final_flush():
     assert "held tail" not in events[-1].text
 
 
-def test_finished_stream_hallucination_matches_the_full_validator():
+def test_finished_stream_hedging_matches_the_full_validator():
     text = "I think this is probably maybe correct."
     pipeline = GuardrailsPipeline()
     events = list(pipeline.stream_output(["I think this is ", "probably maybe correct."]))
     expected = OutputValidator().validate(text)
-    assert _validation(events[-1]).hallucination_score == expected.hallucination_score
+    assert _validation(events[-1]).hedging_score == expected.hedging_score
 
 
 def test_regex_spans_use_character_indices_after_multibyte_text():

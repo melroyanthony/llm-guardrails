@@ -40,14 +40,12 @@ def injection_analyse_batch(
     texts: list[str] | tuple[str, ...], threshold: float
 ) -> list[tuple[float, bool, list[str]]]: ...
 def injection_list_rules() -> list[dict[str, str | float]]: ...
-def bias_score(text: str) -> tuple[float, list[str]]: ...
-def bias_score_batch(texts: list[str] | tuple[str, ...]) -> list[tuple[float, list[str]]]: ...
 def output_validate(
     text: str,
     json_schema: str | None = None,
     max_length: int | None = None,
-    check_hallucination: bool = True,
-    hallucination_threshold: float = 0.6,
+    check_hedging: bool = True,
+    hedging_threshold: float = 0.6,
     required_keywords: list[str] | tuple[str, ...] | None = None,
     blocked_keywords: list[str] | tuple[str, ...] | None = None,
 ) -> tuple[bool, list[dict[str, str]], float]: ...
@@ -55,8 +53,8 @@ def output_validate_batch(
     texts: list[str] | tuple[str, ...],
     json_schema: str | None = None,
     max_length: int | None = None,
-    check_hallucination: bool = True,
-    hallucination_threshold: float = 0.6,
+    check_hedging: bool = True,
+    hedging_threshold: float = 0.6,
     required_keywords: list[str] | tuple[str, ...] | None = None,
     blocked_keywords: list[str] | tuple[str, ...] | None = None,
 ) -> list[tuple[bool, list[dict[str, str]], float]]: ...

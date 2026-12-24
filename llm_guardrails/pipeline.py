@@ -37,7 +37,6 @@ from llm_guardrails._stream_scan import (
 )
 from llm_guardrails._threads import run_blocking
 from llm_guardrails.action_policy import ActionDecision, ActionPolicy
-from llm_guardrails.bias_scorer import BiasReport
 from llm_guardrails.guards import (
     Guard,
     GuardContext,
@@ -81,9 +80,6 @@ class PostProcessResult(BaseModel):
     validation: ValidationResult
     """Output-validation results."""
 
-    bias: BiasReport
-    """Bias-scoring results."""
-
     blocked: bool = False
     """If ``True`` an output guard stopped the call. PII stays unrestored."""
 
@@ -117,14 +113,14 @@ class GuardrailsPipeline:
     injection_enabled: bool = True
     """Run prompt-injection detection."""
 
-    bias_enabled: bool = True
-    """Run bias scoring on LLM output."""
-
     output_validation_enabled: bool = True
     """Run output validation on LLM output."""
 
     injection_threshold: float = 0.5
-    """Score at or above which injection blocks input."""
+    """Score at or above which injection is classified as an injection."""
+
+    injection_blocking: bool = False
+    """Block input when the injection score reaches the threshold. Off by default."""
 
     validation_rules: ValidationRules | None = None
     """Rules passed to the output validator."""
@@ -162,6 +158,10 @@ class GuardrailsPipeline:
             raise TypeError(
                 f"redact_output must be a bool, not {type(self.redact_output).__name__}"
             )
+        if not isinstance(self.injection_blocking, bool):
+            raise TypeError(
+                f"injection_blocking must be a bool, not {type(self.injection_blocking).__name__}"
+            )
         if (self.injection_model_path is not None or self.pii_model_path is not None) and (
             not self.use_ml
         ):
@@ -172,10 +172,12 @@ class GuardrailsPipeline:
             or self.injection_model_path is not None
             or self.pii_model_path is not None
             or self.action_policy is not None
+            or self.injection_blocking
         ):
             raise ValueError(
-                "use_ml, redact_output, and action_policy apply when the pipeline "
-                "builds its registry; configure those guards in a registry you pass"
+                "use_ml, redact_output, injection_blocking, and action_policy apply "
+                "when the pipeline builds its registry; configure those guards in a "
+                "registry you pass"
             )
         if self.registry is None:
             self.registry = GuardRegistry.builtins(
@@ -187,6 +189,7 @@ class GuardrailsPipeline:
                 ),
                 pii_model_path=None if self.pii_model_path is None else str(self.pii_model_path),
                 redact_output=self.redact_output,
+                injection_blocking=self.injection_blocking,
             )
             if self.action_policy is not None:
                 from llm_guardrails.guards import ActionPolicyGuard
@@ -279,18 +282,13 @@ class GuardrailsPipeline:
         context = self._context(pii_mapping)
         final_text, results, blocked = self._run(GuardStage.OUTPUT, text, context, restore=True)
         validation = empty_validation()
-        bias = BiasReport(score=0.0, flags=[])
         for result in results:
             found_validation = result.extra.get("validation")
             if isinstance(found_validation, ValidationResult):
                 validation = found_validation
-            found_bias = result.extra.get("bias")
-            if isinstance(found_bias, BiasReport):
-                bias = found_bias
         return PostProcessResult(
             final_text=final_text,
             validation=validation,
-            bias=bias,
             blocked=blocked,
         )
 
@@ -429,8 +427,6 @@ class GuardrailsPipeline:
             return self.pii_enabled
         if name == "injection":
             return self.injection_enabled
-        if name == "bias":
-            return self.bias_enabled
         if name == "output_validation":
             return self.output_validation_enabled
         return True

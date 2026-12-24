@@ -76,6 +76,6 @@ jobs:
           export LIBRARY_PATH="$(dirname "$libdir")${LIBRARY_PATH:+:$LIBRARY_PATH}"
           export CXX=g++
           cargo +nightly-2026-12-14 fuzz build
-          for target in pii pii_restore injection bias output_validation; do
+          for target in pii pii_restore injection output_validation; do
             cargo +nightly-2026-12-14 fuzz run "$target" -- -max_total_time=30
           done

@@ -4,7 +4,7 @@
 
 **Rust checks for Python. Install `ferroguard`. Import `llm_guardrails`.**
 
-Ferroguard redacts PII and secrets, scores prompt injection with an optional ONNX stage, and gates tool and MCP calls with `guard_action`. It also validates output, can redact a reply with `redact_output`, scores a few bias patterns, and can open OpenTelemetry spans. The FastAPI demo in `api/` does not call a model. It has no authentication. Do not expose it as a public service.
+Ferroguard redacts PII and secrets, scores prompt injection with an optional ONNX stage, and gates tool and MCP calls with `guard_action`. It also validates output, can redact a reply with `redact_output`, and can open OpenTelemetry spans. The FastAPI demo in `api/` does not call a model. It has no authentication. Do not expose it as a public service.
 
 [![PyPI](https://img.shields.io/pypi/v/ferroguard?label=PyPI)](https://pypi.org/project/ferroguard/)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/melroyanthony/llm-guardrails/blob/main/LICENSE)
@@ -47,10 +47,9 @@ The sanitised text is `My email is <<EMAIL_1>>. Summarise this report.`
 | --- | --- | --- |
 | PII | Input, and output when `redact_output=True` | Eight labels. Placeholders restore from the caller map |
 | Secrets | Output when `redact_output=True` | Structured keys, tokens, JWTs, and private-key blocks |
-| Injection | Prompt, plus `guard_context` | Regex score. Optional ONNX stage takes the max |
+| Injection | Prompt, plus `guard_context` | Regex score, advisory by default. Optional experimental ONNX stage takes the max |
 | `guard_action` | One tool or MCP call | Allow or deny. A missing policy, or `allow_tools` left unset, denies the call |
-| Output | Reply | Max length, top-level JSON type, keywords. `redact_output` is off by default |
-| Bias | Reply | A few stereotype and imbalance patterns. Not a fairness audit |
+| Output | Reply | Max length, top-level JSON type, keywords, and `hedging_score`. `redact_output` is off by default |
 | OpenTelemetry | Pipeline guard calls | `ferroguard[otel]`. No prompt or reply text on the span |
 
 The default pipeline leaves both ONNX stages off. `stream_output` checks a tail window of the reply so far and stops when a guard blocks.

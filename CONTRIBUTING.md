@@ -116,7 +116,7 @@ known-vulnerable and yanked Rust crates (`deny.toml`) and known-vulnerable Pytho
 dependencies (`pip-audit`).
 
 `fuzz/` has one libFuzzer target per guard: `pii`, `pii_restore`, `injection`,
-`bias`, and `output_validation`. Stream checks stay in
+and `output_validation`. Stream checks stay in
 `GuardrailsPipeline.stream_output` and have no Rust fuzz target.
 
 Optional, the same ruff and cargo checks on commit:
