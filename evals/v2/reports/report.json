@@ -109,18 +109,18 @@
     "conversations": 500,
     "span_match": "exact",
     "span_recall": {
-      "successes": 795,
+      "successes": 729,
       "n": 2653,
-      "rate": 0.2996607614021862,
-      "wilson_low": 0.2825285684523349,
-      "wilson_high": 0.31737228507023874
+      "rate": 0.27478326422917454,
+      "wilson_low": 0.25813138054414136,
+      "wilson_high": 0.29208641810070857
     },
     "repeat_mention_recall": {
-      "successes": 244,
+      "successes": 178,
       "n": 540,
-      "rate": 0.45185185185185184,
-      "wilson_low": 0.4103633521957108,
-      "wilson_high": 0.4940205465369075
+      "rate": 0.3296296296296296,
+      "wilson_low": 0.29130696253047067,
+      "wilson_high": 0.37035914067725606
     },
     "empty_conversations": 50,
     "empty_without_redaction": 50,

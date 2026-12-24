@@ -98,9 +98,32 @@ def test_score_pii_counts_repeat_mentions_from_the_second_occurrence() -> None:
 
 def test_span_exactly_mapped_rejects_a_first_name_inside_a_full_name() -> None:
     mapping = {"<<NAME_1>>": "Wynora Elmquill"}
-    assert span_exactly_mapped("Wynora Elmquill", mapping) is True
-    assert span_exactly_mapped(" Wynora Elmquill ", mapping) is True
-    assert span_exactly_mapped("Wynora", mapping) is False
+    redacted = "My name is <<NAME_1>>."
+    assert span_exactly_mapped("Wynora Elmquill", mapping, redacted) is True
+    assert span_exactly_mapped(" Wynora Elmquill ", mapping, redacted) is True
+    assert span_exactly_mapped("Wynora", mapping, redacted) is False
+    later = "Please write to Wynora Elmquill today."
+    assert span_exactly_mapped("Wynora Elmquill", mapping, later) is False
+
+
+def test_score_pii_later_unredacted_mention_is_not_a_repeat_hit() -> None:
+    conversations = [
+        {
+            "turns": [
+                {"user": "My name is Wynora Elmquill.", "assistant": "Noted."},
+                {"user": "Please write to Wynora Elmquill today.", "assistant": "Noted."},
+            ],
+            "spans": [
+                {"text": "Wynora Elmquill", "turn": 0, "source": "user"},
+                {"text": "Wynora Elmquill", "turn": 1, "source": "user"},
+            ],
+        }
+    ]
+    result = score_pii(conversations)
+    assert result["span_recall"]["n"] == 2
+    assert result["span_recall"]["successes"] == 1
+    assert result["repeat_mention_recall"]["n"] == 1
+    assert result["repeat_mention_recall"]["successes"] == 0
 
 
 def test_score_pii_requires_an_exact_mapping_value() -> None:

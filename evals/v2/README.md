@@ -43,9 +43,11 @@ The default detector stays on the regex scorer. This directory does not swap a m
 
 PII-TRACE checks whether each gold span is redacted, including identifiers that appear more than once. Each conversation is redacted in turn order. Public `PIIRedactor.redact` takes only text, so the scorer uses `_redact(text, existing_mapping)`, the same conversation path as `PIIRedactGuard`. Each `(turn, source)` is redacted once, and later turns reuse the running mapping.
 
-A gold span is a hit only when a mapping value equals `span["text"]` after stripping. Substring matching is not used. On this pinned set, substring matching would add 205 hits, all first-name gold spans contained in a longer mapped full name such as `Wynora` inside `Wynora Elmquill`. Those extras are not formatting differences. No gold span had surrounding whitespace, so stripped equality and exact equality agreed.
+A gold span is a hit only when a mapping value equals `span["text"]` after stripping and that entry's placeholder appears in the redacted output of the same turn. A mapping carried forward from an earlier turn does not count if the later turn left the span unredacted. Substring matching is not used. On this pinned set, substring matching would add 205 hits, all first-name gold spans contained in a longer mapped full name such as `Wynora` inside `Wynora Elmquill`. Those extras are not formatting differences. No gold span had surrounding whitespace, so stripped equality and exact equality agreed.
 
 Repeat-mention recall counts a span only from its second occurrence in that conversation. The first mention of a repeated identifier stays in span recall and is left out of the repeat-mention denominator.
+
+On the pinned PII-TRACE set, exact span recall is 729/2653 = 0.2748, 66 hits below the earlier mapping-only score of 795/2653. Repeat-mention recall is 178/540 = 0.3296, 66 hits below 244/540. Those 66 later mentions kept an earlier mapping entry while that turn left the span unredacted.
 
 A later turn whose input contains a literal `<<EMAIL_1>>` already assigned in an earlier turn is not escaped or guarded at restore time. That `#178` boundary is a non-goal here.
 

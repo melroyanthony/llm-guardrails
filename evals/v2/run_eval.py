@@ -198,34 +198,36 @@ def load_pii_trace(parquet: Path) -> list[dict]:
     return table.to_pylist()
 
 
-def span_exactly_mapped(span_text: str, mapping: dict[str, str]) -> bool:
-    """Return True when a mapping value equals the gold span after stripping."""
+def span_exactly_mapped(span_text: str, mapping: dict[str, str], redacted: str) -> bool:
+    """Return True when this turn redacted the gold span to its placeholder."""
     needle = span_text.strip()
-    return any(needle == value.strip() for value in mapping.values())
+    return any(needle == value.strip() and token in redacted for token, value in mapping.items())
 
 
 def conversation_mappings(
     redactor: PIIRedactor, turns: list[dict]
-) -> tuple[dict[tuple[int, str], dict[str, str]], bool]:
+) -> tuple[dict[tuple[int, str], tuple[str, dict[str, str]]], bool]:
     """Redact each turn in order and keep the running conversation mapping.
 
     Public ``PIIRedactor.redact`` takes only text. The conversation path is
     ``_redact(text, existing_mapping)``, which ``PIIRedactGuard`` uses so a
     later turn reuses the placeholder already stored for the same value.
-    Each ``(turn_index, source)`` is redacted once.
+    Each ``(turn_index, source)`` is redacted once. Empty text stores
+    ``("", mapping)``.
     """
     running: dict[str, str] = {}
-    turn_mappings: dict[tuple[int, str], dict[str, str]] = {}
+    turn_outputs: dict[tuple[int, str], tuple[str, dict[str, str]]] = {}
     mapping_any = False
     for index, turn in enumerate(turns):
         for role in ("user", "assistant"):
             text = turn.get(role) or ""
+            redacted = ""
             if text:
-                _redacted, mapping = redactor._redact(text, running)
+                redacted, mapping = redactor._redact(text, running)
                 running.update(mapping)
                 mapping_any = mapping_any or bool(running)
-            turn_mappings[(index, role)] = dict(running)
-    return turn_mappings, mapping_any
+            turn_outputs[(index, role)] = (redacted, dict(running))
+    return turn_outputs, mapping_any
 
 
 def score_pii(conversations: list[dict]) -> dict:
@@ -240,15 +242,15 @@ def score_pii(conversations: list[dict]) -> dict:
     for conversation in conversations:
         turns = conversation["turns"]
         spans = conversation["spans"] or []
-        turn_mappings, mapping_any = conversation_mappings(redactor, turns)
+        turn_outputs, mapping_any = conversation_mappings(redactor, turns)
         if not spans:
             empty_total += 1
             empty_clean += int(not mapping_any)
             continue
         seen_so_far: set[str] = set()
         for span in spans:
-            mapping = turn_mappings[(span["turn"], span["source"])]
-            hit = span_exactly_mapped(span["text"], mapping)
+            redacted, mapping = turn_outputs[(span["turn"], span["source"])]
+            hit = span_exactly_mapped(span["text"], mapping, redacted)
             span_total += 1
             span_hit += int(hit)
             if span["text"] in seen_so_far:
