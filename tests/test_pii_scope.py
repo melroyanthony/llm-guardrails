@@ -234,6 +234,41 @@ def test_literal_placeholder_does_not_collide_with_a_new_email() -> None:
     assert PIIRedactor.restore(redacted, mapping) == text
 
 
+def test_nested_opener_reserves_the_inner_placeholder() -> None:
+    text = "alice@example.com <<foo <<EMAIL_1>>"
+    redacted, mapping = PIIRedactor().redact(text)
+    assert redacted == "<<EMAIL_2>> <<foo <<EMAIL_1>>"
+    assert mapping == {"<<EMAIL_2>>": "alice@example.com"}
+    assert PIIRedactor.restore(redacted, mapping) == text
+
+
+def test_fuzz_crash_input_round_trips() -> None:
+    text = "<<2@\ufffd//1::"
+    redacted, mapping = PIIRedactor().redact(text)
+    assert "<<IP_ADDRESS_1>>" in redacted
+    assert PIIRedactor.restore(redacted, mapping) == text
+
+
+def test_stray_opener_and_later_closer_do_not_hide_a_placeholder() -> None:
+    from llm_guardrails.pii_redactor import _literal_placeholders
+
+    text = "alice@example.com <<hello world>> <<EMAIL_1>>"
+    redacted, mapping = PIIRedactor().redact(text)
+    assert redacted == "<<EMAIL_2>> <<hello world>> <<EMAIL_1>>"
+    assert mapping == {"<<EMAIL_2>>": "alice@example.com"}
+    assert PIIRedactor.restore(redacted, mapping) == text
+    assert _literal_placeholders(text) == {"<<EMAIL_1>>"}
+    assert _literal_placeholders("<<EMAIL_+1>>") == set()
+
+
+def test_stray_double_bracket_does_not_block_restore() -> None:
+    mapping = {"<<EMAIL_1>>": "alice@example.com"}
+    text = "<<a=<<EMAIL_1>>"
+    assert PIIRedactor.restore(text, mapping) == "<<a=alice@example.com"
+    assert PIIRedactor.restore("<a href=<<EMAIL_1>>>", mapping) == "<a href=<<EMAIL_1>>>"
+    assert PIIRedactor.restore("keep <<EMAIL_1", mapping) == "keep <<EMAIL_1"
+
+
 def test_ml_path_literal_placeholder_does_not_collide(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("llm_guardrails.pii_ml.load_stage", lambda path: _EmptyStage())
     text = "alice@example.com <<EMAIL_1>>"
@@ -247,6 +282,7 @@ def test_placeholder_index_rejects_unicode_digits() -> None:
     from llm_guardrails.pii_redactor import _placeholder_index
 
     assert _placeholder_index("<<EMAIL_²>>") is None
+    assert _placeholder_index("<<EMAIL_+1>>") is None
     assert _placeholder_index("<<EMAIL_2>>") == ("EMAIL", 2)
 
 

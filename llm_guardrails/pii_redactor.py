@@ -189,12 +189,22 @@ def regex_spans(
     return pii_regex_spans(text, allow, deny)
 
 
+def _placeholder_label_ok(label: str) -> bool:
+    return (
+        bool(label)
+        and label.isascii()
+        and not any(char in "<>" or char.isspace() for char in label)
+    )
+
+
 def _placeholder_index(placeholder: str) -> tuple[str, int] | None:
     if not (placeholder.startswith("<<") and placeholder.endswith(">>")):
         return None
     inner = placeholder[2:-2]
     label, separator, number = inner.rpartition("_")
-    if not separator or not number.isascii() or not number.isdigit():
+    if not separator or not _placeholder_label_ok(label):
+        return None
+    if not number or not number.isascii() or not number.isdigit():
         return None
     return label, int(number)
 
@@ -215,7 +225,7 @@ def _seed_maps(
 
 
 def _literal_placeholders(text: str) -> set[str]:
-    """Return every ``<<...>>`` span that restore would scan in ``text``."""
+    """Return every ``<<LABEL_N>>`` token that restore would scan in ``text``."""
     reserved: set[str] = set()
     cursor = 0
     while True:
@@ -228,7 +238,11 @@ def _literal_placeholders(text: str) -> set[str]:
         close = text.find(">>", start + 2)
         if close < 0:
             return reserved
-        reserved.add(text[start : close + 2])
+        token = text[start : close + 2]
+        if _placeholder_index(token) is None:
+            cursor = start + 1
+            continue
+        reserved.add(token)
         cursor = close + 2
 
 

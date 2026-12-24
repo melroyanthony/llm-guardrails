@@ -530,11 +530,31 @@ fn placeholder_for(
     }
 }
 
+fn placeholder_label_byte_ok(byte: u8) -> bool {
+    byte.is_ascii() && byte != b'<' && byte != b'>' && !byte.is_ascii_whitespace()
+}
+
+fn placeholder_number_ok(number: &str) -> bool {
+    !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+}
+
 fn placeholder_label_index(placeholder: &str) -> Option<(String, usize)> {
     let inner = placeholder.strip_prefix("<<")?.strip_suffix(">>")?;
     let (label, number) = inner.rsplit_once('_')?;
+    if label.is_empty() || !label.bytes().all(placeholder_label_byte_ok) {
+        return None;
+    }
+    // `usize` parsing accepts a leading `+`. Placeholder numbers are ASCII digits only.
+    if !placeholder_number_ok(number) {
+        return None;
+    }
     let index = number.parse().ok()?;
     Some((label.to_string(), index))
+}
+
+/// True when `text[start..end]` is a `<<LABEL_N>>` token.
+fn placeholder_span_is_token(text: &str, start: usize, end: usize) -> bool {
+    placeholder_label_index(&text[start..end]).is_some()
 }
 
 /// Redact PII from text, returning (redacted_text, {placeholder: original}).
@@ -655,19 +675,32 @@ fn placeholder_opens_at(bytes: &[u8], index: usize) -> bool {
         && (index + 2 >= bytes.len() || bytes[index + 2] != b'<')
 }
 
+/// End of the `>>` that closes a `<<` opener at `index`, if one exists.
+fn placeholder_close_end(text: &str, index: usize) -> Option<usize> {
+    let close = text.get(index + 2..)?.find(">>")?;
+    Some(index + 2 + close + 2)
+}
+
 /// Next `<<LABEL_N>>` span at or after `cursor`.
 ///
 /// A run of `<` opens on the last `<<` before the label, so `<<<EMAIL_1>>`
-/// is `"<"` plus the placeholder. Hidden from the public docs; the fuzz
-/// target uses the same scan as restore.
+/// is `"<"` plus the placeholder. Only a real `<<LABEL_N>>` token counts:
+/// an ASCII label, `_`, and non-empty ASCII digits. A stray `<<` or a
+/// malformed span such as `<<2@//1::` does not swallow a later `>>`.
+/// Hidden from the public docs; the fuzz target uses the same scan as restore.
 #[doc(hidden)]
 pub fn next_placeholder(text: &str, cursor: usize) -> Option<(usize, usize)> {
     let bytes = text.as_bytes();
     let mut index = cursor;
     while index + 1 < bytes.len() {
         if placeholder_opens_at(bytes, index) {
-            let close = text[index + 2..].find(">>")?;
-            return Some((index, index + 2 + close + 2));
+            match placeholder_close_end(text, index) {
+                Some(end) if placeholder_span_is_token(text, index, end) => {
+                    return Some((index, end));
+                }
+                Some(_) => {}
+                None => return None,
+            }
         }
         index += 1;
     }
@@ -688,22 +721,23 @@ fn placeholder_block_flags(text: &str) -> Vec<bool> {
 
     while index < bytes.len() {
         if placeholder_opens_at(bytes, index) {
-            if let Some(close) = text[index + 2..].find(">>") {
-                let end = index + 2 + close + 2;
-                while range_index < ref_ranges.len() && ref_ranges[range_index].1 <= index {
-                    range_index += 1;
+            if let Some(end) = placeholder_close_end(text, index) {
+                if placeholder_span_is_token(text, index, end) {
+                    while range_index < ref_ranges.len() && ref_ranges[range_index].1 <= index {
+                        range_index += 1;
+                    }
+                    let in_ref = range_index < ref_ranges.len()
+                        && index >= ref_ranges[range_index].0
+                        && index < ref_ranges[range_index].1;
+                    let prefix = &text[token_start..index];
+                    if !token_blocked && url_prefix_blocks(prefix) {
+                        token_blocked = true;
+                    }
+                    flags.push(html.blocks_restore() || md_depth > 0 || in_ref || token_blocked);
+                    index = end;
+                    slash_run = 0;
+                    continue;
                 }
-                let in_ref = range_index < ref_ranges.len()
-                    && index >= ref_ranges[range_index].0
-                    && index < ref_ranges[range_index].1;
-                let prefix = &text[token_start..index];
-                if !token_blocked && url_prefix_blocks(prefix) {
-                    token_blocked = true;
-                }
-                flags.push(html.blocks_restore() || md_depth > 0 || in_ref || token_blocked);
-                index = end;
-                slash_run = 0;
-                continue;
             }
         }
 
@@ -731,7 +765,13 @@ fn next_html_state(state: HtmlScan, bytes: &[u8], index: usize) -> HtmlScan {
         HtmlScan::Outside => {
             if byte == b'<' && index + 1 < bytes.len() {
                 let next = bytes[index + 1];
-                if next != b'<' && (next.is_ascii_alphabetic() || next == b'/' || next == b'!') {
+                // A stray `<<` is not a tag. The second `<` of `<<a=` must not
+                // enter `InTag`, or `=` would block restore of a later placeholder.
+                let stray_pair = index > 0 && bytes[index - 1] == b'<';
+                if !stray_pair
+                    && next != b'<'
+                    && (next.is_ascii_alphabetic() || next == b'/' || next == b'!')
+                {
                     return HtmlScan::InTag;
                 }
             }
@@ -1213,6 +1253,72 @@ mod tests {
         let (redacted, mapping) = redact("keep <<not_a_token>> and alice@example.com");
         assert_eq!(redacted, "keep <<not_a_token>> and <<EMAIL_1>>");
         assert_eq!(mapping["<<EMAIL_1>>"], "alice@example.com");
+    }
+
+    #[test]
+    fn malformed_opener_does_not_swallow_a_later_placeholder() {
+        let text = "<<2@\u{fffd}//1::";
+        let (redacted, mapping) = redact(text);
+        assert!(
+            redacted.contains("<<IP_ADDRESS_1>>"),
+            "{text} -> {redacted}"
+        );
+        assert_eq!(pii_restore(&redacted, &mapping), text);
+
+        let nested = "<<foo <<EMAIL_1>> alice@example.com";
+        let (nested_redacted, nested_mapping) = redact(nested);
+        assert_eq!(nested_redacted, "<<foo <<EMAIL_1>> <<EMAIL_2>>");
+        assert_eq!(nested_mapping["<<EMAIL_2>>"], "alice@example.com");
+        assert!(!nested_mapping.contains_key("<<EMAIL_1>>"));
+        assert_eq!(pii_restore(&nested_redacted, &nested_mapping), nested);
+        assert_eq!(
+            next_placeholder(&nested_redacted, 0),
+            Some((6, 17)),
+            "the inner <<EMAIL_1>> is the first real placeholder"
+        );
+
+        let stray = "<<hello world>> <<EMAIL_1>>";
+        assert_eq!(next_placeholder(stray, 0), Some((16, 27)));
+        assert_eq!(next_placeholder("<<EMAIL_+1>>", 0), None);
+        assert!(placeholder_label_index("<<EMAIL_+1>>").is_none());
+        assert_eq!(next_placeholder("keep <<EMAIL_1", 0), None);
+    }
+
+    #[test]
+    fn stray_double_bracket_does_not_block_the_following_placeholder() {
+        let text = "<<a=<<EMAIL_1>>";
+        assert_eq!(next_placeholder(text, 0), Some((4, 15)));
+        let flags = restore_block_flags(text);
+        assert_eq!(flags, vec![false]);
+        assert!(!restore_blocked_at(text, 4));
+
+        let mapping = sample_map();
+        let restored = pii_restore(text, &mapping);
+        assert_eq!(restored, "<<a=alice@example.com");
+
+        // Same oracle as `fuzz/fuzz_targets/pii.rs`.
+        let mut cursor = 0;
+        let mut expected = String::new();
+        let mut flag_index = 0;
+        while let Some((start, end)) = next_placeholder(text, cursor) {
+            expected.push_str(&text[cursor..start]);
+            let placeholder = &text[start..end];
+            let blocked = flags.get(flag_index).copied().unwrap_or(false);
+            flag_index += 1;
+            match mapping.get(placeholder) {
+                Some(_) if blocked => expected.push_str(placeholder),
+                Some(original) => expected.push_str(original),
+                None => expected.push_str(placeholder),
+            }
+            cursor = end;
+        }
+        expected.push_str(&text[cursor..]);
+        assert_eq!(restored, expected);
+        assert_eq!(
+            pii_restore("<a href=<<EMAIL_1>>>", &mapping),
+            "<a href=<<EMAIL_1>>>"
+        );
+        assert_eq!(pii_restore("keep <<EMAIL_1", &mapping), "keep <<EMAIL_1");
     }
 
     #[test]
