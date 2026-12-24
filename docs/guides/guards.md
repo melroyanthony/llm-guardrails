@@ -64,8 +64,8 @@ sequenceDiagram
     Note over Pipeline: Injection score is advisory unless injection_blocking=True
     Note over Caller: Send the sanitised text, or stop when a guard blocks
     Caller->>Pipeline: post_process
-    Pipeline->>Rust: custom output guards
     Pipeline->>Rust: output_validate
+    Pipeline->>Pipeline: custom output guards
     Pipeline->>Rust: pii_restore
     Pipeline-->>Caller: PostProcessResult
     Note over Pipeline: post.blocked skips restore
@@ -74,7 +74,7 @@ sequenceDiagram
     Pipeline-->>Caller: OutputStreamEvent
 ```
 
-When `use_ml=True`, `pre_process` also runs `OnnxNameStage` and `OnnxInjectionStage`. When `redact_output=True`, `post_process` runs `redact_secrets` and `PIIRedactor` before restore.
+When `use_ml=True`, `pre_process` also runs `OnnxNameStage` and `OnnxInjectionStage`. When `redact_output=True`, `post_process` runs `redact_secrets` and `PIIRedactor` after `output_validation` and before restore. A custom `OUTPUT` guard is a caller-provided Python `Guard`. `GuardRegistry.register` inserts it before `pii_restore`, so it runs after `output_validation` and after output redaction when that stage is on.
 
 ## Actions
 
