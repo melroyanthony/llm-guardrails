@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.10.1](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.10.1) (2026-12-24)
+
+### Bug Fixes
+
+* fix(pipeline): accept pii_mapping in pre_process for multi-turn PII
+
 ## [0.10.0](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.10.0) (2026-12-24)
 
 ### Features
