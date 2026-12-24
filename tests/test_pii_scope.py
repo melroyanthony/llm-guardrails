@@ -226,6 +226,23 @@ def test_irish_phone_accepts_optional_trunk_zero() -> None:
     assert any(label.startswith("<<PHONE_") for label in mapping)
 
 
+def test_literal_placeholder_does_not_collide_with_a_new_email() -> None:
+    text = "alice@example.com <<EMAIL_1>>"
+    redacted, mapping = PIIRedactor().redact(text)
+    assert redacted == "<<EMAIL_2>> <<EMAIL_1>>"
+    assert mapping == {"<<EMAIL_2>>": "alice@example.com"}
+    assert PIIRedactor.restore(redacted, mapping) == text
+
+
+def test_ml_path_literal_placeholder_does_not_collide(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("llm_guardrails.pii_ml.load_stage", lambda path: _EmptyStage())
+    text = "alice@example.com <<EMAIL_1>>"
+    redacted, mapping = PIIRedactor(use_ml=True, model_path="preseeded").redact(text)
+    assert redacted == "<<EMAIL_2>> <<EMAIL_1>>"
+    assert mapping == {"<<EMAIL_2>>": "alice@example.com"}
+    assert PIIRedactor.restore(redacted, mapping) == text
+
+
 def test_placeholder_index_rejects_unicode_digits() -> None:
     from llm_guardrails.pii_redactor import _placeholder_index
 

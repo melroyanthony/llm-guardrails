@@ -214,19 +214,41 @@ def _seed_maps(
     return mapping, reverse, counters
 
 
+def _literal_placeholders(text: str) -> set[str]:
+    """Return every ``<<...>>`` span that restore would scan in ``text``."""
+    reserved: set[str] = set()
+    cursor = 0
+    while True:
+        start = text.find("<<", cursor)
+        if start < 0 or start + 2 > len(text):
+            return reserved
+        if start + 2 < len(text) and text[start + 2] == "<":
+            cursor = start + 1
+            continue
+        close = text.find(">>", start + 2)
+        if close < 0:
+            return reserved
+        reserved.add(text[start : close + 2])
+        cursor = close + 2
+
+
 def _placeholder_for(
     label: str,
     matched: str,
     reverse: dict[str, str],
     counters: dict[str, int],
+    reserved: set[str],
 ) -> str:
     found = reverse.get(matched)
     if found is not None:
         return found
-    counters[label] = counters.get(label, 0) + 1
-    placeholder = f"<<{label}_{counters[label]}>>"
-    reverse[matched] = placeholder
-    return placeholder
+    while True:
+        counters[label] = counters.get(label, 0) + 1
+        placeholder = f"<<{label}_{counters[label]}>>"
+        if placeholder not in reserved:
+            reserved.add(placeholder)
+            reverse[matched] = placeholder
+            return placeholder
 
 
 def _redact_with_names(
@@ -245,15 +267,17 @@ def _redact_with_names(
                 continue
             spans.append((start, end, "NAME", matched))
     mapping, reverse, counters = _seed_maps(existing_mapping)
+    reserved = _literal_placeholders(text)
+    reserved.update(mapping)
     numbered: list[tuple[int, int, str]] = []
     for start, end, label, matched in regex_only:
-        placeholder = _placeholder_for(label, matched, reverse, counters)
+        placeholder = _placeholder_for(label, matched, reverse, counters, reserved)
         mapping[placeholder] = matched
         numbered.append((start, end, placeholder))
     ner_names = [span for span in spans if span not in regex_only]
     ner_names.sort(key=lambda item: (item[0], item[1]))
     for start, end, _label, matched in ner_names:
-        placeholder = _placeholder_for("NAME", matched, reverse, counters)
+        placeholder = _placeholder_for("NAME", matched, reverse, counters, reserved)
         mapping[placeholder] = matched
         numbered.append((start, end, placeholder))
     result = text

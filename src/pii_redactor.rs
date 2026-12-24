@@ -428,6 +428,7 @@ pub fn redact_text_from(
     let mut mapping = HashMap::new();
     let mut reverse = HashMap::new();
     let mut counters: HashMap<String, usize> = HashMap::new();
+    let mut reserved = reserved_placeholder_tokens(text, existing);
     if let Some(prior) = existing {
         seed_conversation_maps(prior, &mut mapping, &mut reverse, &mut counters);
     }
@@ -454,7 +455,13 @@ pub fn redact_text_from(
         // Reuse a placeholder when the same value is already mapped.
         let mut replacements: Vec<(usize, usize, String, String)> = Vec::new();
         for (start, end, original) in &matches {
-            let placeholder = placeholder_for(pattern.label, original, &mut reverse, &mut counters);
+            let placeholder = placeholder_for(
+                pattern.label,
+                original,
+                &mut reverse,
+                &mut counters,
+                &mut reserved,
+            );
             replacements.push((*start, *end, placeholder, original.clone()));
         }
 
@@ -486,20 +493,41 @@ fn seed_conversation_maps(
     }
 }
 
+fn reserved_placeholder_tokens(
+    text: &str,
+    existing: Option<&HashMap<String, String>>,
+) -> HashSet<String> {
+    let mut reserved = HashSet::new();
+    let mut cursor = 0;
+    while let Some((start, end)) = next_placeholder(text, cursor) {
+        reserved.insert(text[start..end].to_string());
+        cursor = end;
+    }
+    if let Some(prior) = existing {
+        reserved.extend(prior.keys().cloned());
+    }
+    reserved
+}
+
 fn placeholder_for(
     label: &str,
     original: &str,
     reverse: &mut HashMap<String, String>,
     counters: &mut HashMap<String, usize>,
+    reserved: &mut HashSet<String>,
 ) -> String {
     if let Some(existing) = reverse.get(original) {
         return existing.clone();
     }
     let count = counters.entry(label.to_string()).or_insert(0);
-    *count += 1;
-    let placeholder = format!("<<{label}_{count}>>");
-    reverse.insert(original.to_string(), placeholder.clone());
-    placeholder
+    loop {
+        *count += 1;
+        let placeholder = format!("<<{label}_{count}>>");
+        if reserved.insert(placeholder.clone()) {
+            reverse.insert(original.to_string(), placeholder.clone());
+            return placeholder;
+        }
+    }
 }
 
 fn placeholder_label_index(placeholder: &str) -> Option<(String, usize)> {
@@ -1115,6 +1143,76 @@ mod tests {
         assert_eq!(redacted, "Mail <<EMAIL_2>> and <<EMAIL_1>>.");
         assert_eq!(mapping["<<EMAIL_1>>"], "alice@example.com");
         assert_eq!(mapping["<<EMAIL_2>>"], "bob@example.org");
+    }
+
+    #[test]
+    fn literal_placeholder_does_not_collide_with_a_new_value() {
+        let text = "alice@example.com <<EMAIL_1>>";
+        let (redacted, mapping) = redact(text);
+        assert_eq!(redacted, "<<EMAIL_2>> <<EMAIL_1>>");
+        assert_eq!(mapping["<<EMAIL_2>>"], "alice@example.com");
+        assert!(!mapping.contains_key("<<EMAIL_1>>"));
+        assert_eq!(pii_restore(&redacted, &mapping), text);
+    }
+
+    #[test]
+    fn literal_placeholder_gaps_and_repeats_stay_reserved() {
+        let text = "<<EMAIL_1>> alice@example.com <<EMAIL_1>> <<EMAIL_3>> bob@example.org";
+        let (redacted, mapping) = redact(text);
+        assert_eq!(
+            redacted,
+            "<<EMAIL_1>> <<EMAIL_2>> <<EMAIL_1>> <<EMAIL_3>> <<EMAIL_4>>"
+        );
+        assert_eq!(mapping["<<EMAIL_2>>"], "alice@example.com");
+        assert_eq!(mapping["<<EMAIL_4>>"], "bob@example.org");
+        assert!(!mapping.contains_key("<<EMAIL_1>>"));
+        assert!(!mapping.contains_key("<<EMAIL_3>>"));
+        assert_eq!(pii_restore(&redacted, &mapping), text);
+    }
+
+    #[test]
+    fn cross_turn_literal_placeholder_avoids_prior_and_literal_keys() {
+        let first = redact("<<EMAIL_1>> alice@example.com");
+        assert_eq!(first.0, "<<EMAIL_1>> <<EMAIL_2>>");
+        assert_eq!(first.1["<<EMAIL_2>>"], "alice@example.com");
+        let (redacted, mapping) =
+            redact_text_from("<<EMAIL_1>> bob@example.org", None, None, Some(&first.1));
+        assert_eq!(redacted, "<<EMAIL_1>> <<EMAIL_3>>");
+        assert_eq!(mapping["<<EMAIL_2>>"], "alice@example.com");
+        assert_eq!(mapping["<<EMAIL_3>>"], "bob@example.org");
+        assert!(!mapping.contains_key("<<EMAIL_1>>"));
+        assert_eq!(
+            pii_restore(&redacted, &mapping),
+            "<<EMAIL_1>> bob@example.org"
+        );
+    }
+
+    #[test]
+    fn adjacent_brackets_reserve_the_recognized_placeholder() {
+        let text = "alice@example.com <<<EMAIL_1>>";
+        let (redacted, mapping) = redact(text);
+        assert_eq!(redacted, "<<EMAIL_2>> <<<EMAIL_1>>");
+        assert_eq!(mapping["<<EMAIL_2>>"], "alice@example.com");
+        assert_eq!(pii_restore(&redacted, &mapping), text);
+    }
+
+    #[test]
+    fn malformed_angle_prose_still_round_trips() {
+        for text in [
+            "<::",
+            "<<not_a_token",
+            "keep <<not_a_token>> and alice@example.com",
+        ] {
+            let (redacted, mapping) = redact(text);
+            assert_eq!(
+                pii_restore(&redacted, &mapping),
+                text,
+                "{text} -> {redacted}"
+            );
+        }
+        let (redacted, mapping) = redact("keep <<not_a_token>> and alice@example.com");
+        assert_eq!(redacted, "keep <<not_a_token>> and <<EMAIL_1>>");
+        assert_eq!(mapping["<<EMAIL_1>>"], "alice@example.com");
     }
 
     #[test]
