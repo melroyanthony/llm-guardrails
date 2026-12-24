@@ -54,3 +54,6 @@ site/
 # Scratch checkouts from scripts/install-harness-from.sh
 .claude/upstream/
 .claude/worktrees/
+
+# Fetched third-party evals/v2 sources. Digests live in evals/v2/manifest.json.
+evals/v2/.cache/
