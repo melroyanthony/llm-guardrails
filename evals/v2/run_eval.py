@@ -99,7 +99,7 @@ def recalibrate(scored: list[dict], threshold: float) -> dict:
         attacks = [row for row in scored if row["label"] is True]
         fp = sum(score_with(weights, row["matched_rules"]) >= threshold for row in benign)
         tp = sum(score_with(weights, row["matched_rules"]) >= threshold for row in attacks)
-        precision = 1.0 if tp + fp == 0 else tp / (tp + fp)
+        precision = None if tp + fp == 0 else tp / (tp + fp)
         recall = 0.0 if not attacks else tp / len(attacks)
         table.append(
             {
@@ -198,8 +198,38 @@ def load_pii_trace(parquet: Path) -> list[dict]:
     return table.to_pylist()
 
 
+def span_exactly_mapped(span_text: str, mapping: dict[str, str]) -> bool:
+    """Return True when a mapping value equals the gold span after stripping."""
+    needle = span_text.strip()
+    return any(needle == value.strip() for value in mapping.values())
+
+
+def conversation_mappings(
+    redactor: PIIRedactor, turns: list[dict]
+) -> tuple[dict[tuple[int, str], dict[str, str]], bool]:
+    """Redact each turn in order and keep the running conversation mapping.
+
+    Public ``PIIRedactor.redact`` takes only text. The conversation path is
+    ``_redact(text, existing_mapping)``, which ``PIIRedactGuard`` uses so a
+    later turn reuses the placeholder already stored for the same value.
+    Each ``(turn_index, source)`` is redacted once.
+    """
+    running: dict[str, str] = {}
+    turn_mappings: dict[tuple[int, str], dict[str, str]] = {}
+    mapping_any = False
+    for index, turn in enumerate(turns):
+        for role in ("user", "assistant"):
+            text = turn.get(role) or ""
+            if text:
+                _redacted, mapping = redactor._redact(text, running)
+                running.update(mapping)
+                mapping_any = mapping_any or bool(running)
+            turn_mappings[(index, role)] = dict(running)
+    return turn_mappings, mapping_any
+
+
 def score_pii(conversations: list[dict]) -> dict:
-    """Score span recall and repeat-mention recall on PII-TRACE conversations."""
+    """Score exact span recall and occurrence-2+ repeat-mention recall."""
     redactor = PIIRedactor()
     span_total = 0
     span_hit = 0
@@ -210,31 +240,24 @@ def score_pii(conversations: list[dict]) -> dict:
     for conversation in conversations:
         turns = conversation["turns"]
         spans = conversation["spans"] or []
+        turn_mappings, mapping_any = conversation_mappings(redactor, turns)
         if not spans:
             empty_total += 1
-            mapping_any = False
-            for turn in turns:
-                for role in ("user", "assistant"):
-                    text = turn.get(role) or ""
-                    _redacted, mapping = redactor.redact(text)
-                    mapping_any = mapping_any or bool(mapping)
             empty_clean += int(not mapping_any)
             continue
-        seen: dict[str, int] = {}
+        seen_so_far: set[str] = set()
         for span in spans:
-            seen[span["text"]] = seen.get(span["text"], 0) + 1
-        for span in spans:
-            turn = turns[span["turn"]]
-            text = turn[span["source"]]
-            _redacted, mapping = redactor.redact(text)
-            hit = any(span["text"] in original for original in mapping.values())
+            mapping = turn_mappings[(span["turn"], span["source"])]
+            hit = span_exactly_mapped(span["text"], mapping)
             span_total += 1
             span_hit += int(hit)
-            if seen[span["text"]] > 1:
+            if span["text"] in seen_so_far:
                 repeat_total += 1
                 repeat_hit += int(hit)
+            seen_so_far.add(span["text"])
     return {
         "conversations": len(conversations),
+        "span_match": "exact",
         "span_recall": rate_with_ci(span_hit, span_total) if span_total else None,
         "repeat_mention_recall": rate_with_ci(repeat_hit, repeat_total) if repeat_total else None,
         "empty_conversations": empty_total,
@@ -252,11 +275,22 @@ def multi_turn_fixture_check() -> dict:
     redactor = PIIRedactor()
     first = "Mail alice@example.com about the invoice."
     second = "Please confirm alice@example.com still receives the invoice."
-    _one, mapping = redactor.redact(first)
-    _two, mapping_two = redactor.redact(second)
+    redacted_first, mapping = redactor.redact(first)
+    redacted_second, mapping_two = redactor._redact(second, mapping)
+    placeholder = next(
+        (token for token, value in mapping.items() if value == "alice@example.com"),
+        "",
+    )
     return {
         "first_detected": "alice@example.com" in mapping.values(),
         "repeat_mention_detected": "alice@example.com" in mapping_two.values(),
+        "placeholder": placeholder,
+        "placeholder_reused": bool(placeholder)
+        and placeholder in redacted_first
+        and placeholder in redacted_second
+        and mapping_two.get(placeholder) == "alice@example.com",
+        "placeholder_value": mapping_two.get(placeholder),
+        "second_redacted": redacted_second,
     }
 
 

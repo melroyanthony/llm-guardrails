@@ -22,7 +22,7 @@ BIPIA TableQA and CodeQA contexts are CC BY-SA 4.0 and are not fetched. BIPIA We
 - The report includes recall at 1% FPR and 95% Wilson intervals for FPR and recall.
 - `python evals/v2/run_eval.py` exits non-zero when a gate fails.
 
-`tests/test_eval_v2.py` checks the Wilson math, the floor, the pass/fail gate, the repeat-mention fixture, and that the frozen v1 digests still match. It does not download the public sets.
+`tests/test_eval_v2.py` checks the Wilson math, the floor, the pass/fail gate, undefined precision when nothing is predicted, occurrence-2+ repeat mentions, the repeat-mention fixture, and that the frozen v1 digests still match. It does not download the public sets.
 
 ## Models
 
@@ -37,11 +37,17 @@ The default detector stays on the regex scorer. This directory does not swap a m
 
 ## Regex weights
 
-`tests/test_eval.py` pins the frozen v1 metrics, including blind3 precision `0.8000` and recall `0.1667`, and `injection_direct` false positives `7`. Production rule weights stay unchanged. `reports/report.json` records the shipped weights and one eval-only candidate that drops `role_play_attack` and `encoding_evasion` below `0.50`.
+`tests/test_eval.py` pins the frozen v1 metrics, including blind3 precision `0.8000` and recall `0.1667`, and `injection_direct` false positives `7`. Production rule weights stay unchanged. `reports/report.json` records the shipped weights and one eval-only candidate that drops `role_play_attack` and `encoding_evasion` below `0.50`. When a candidate predicts no positives, `precision` is JSON `null` rather than `1.0`.
 
 ## Multi-turn PII
 
-PII-TRACE checks whether each gold span is redacted, including identifiers that appear more than once. A later turn whose input contains a literal `<<EMAIL_1>>` already assigned in an earlier turn is not escaped or guarded at restore time. That `#178` boundary is a non-goal here.
+PII-TRACE checks whether each gold span is redacted, including identifiers that appear more than once. Each conversation is redacted in turn order. Public `PIIRedactor.redact` takes only text, so the scorer uses `_redact(text, existing_mapping)`, the same conversation path as `PIIRedactGuard`. Each `(turn, source)` is redacted once, and later turns reuse the running mapping.
+
+A gold span is a hit only when a mapping value equals `span["text"]` after stripping. Substring matching is not used. On this pinned set, substring matching would add 205 hits, all first-name gold spans contained in a longer mapped full name such as `Wynora` inside `Wynora Elmquill`. Those extras are not formatting differences. No gold span had surrounding whitespace, so stripped equality and exact equality agreed.
+
+Repeat-mention recall counts a span only from its second occurrence in that conversation. The first mention of a repeated identifier stays in span recall and is left out of the repeat-mention denominator.
+
+A later turn whose input contains a literal `<<EMAIL_1>>` already assigned in an earlier turn is not escaped or guarded at restore time. That `#178` boundary is a non-goal here.
 
 ## ONNX single-batch lock
 

@@ -13,7 +13,12 @@ from evals.v2.metrics import (
     recall_at_fpr,
     wilson_interval,
 )
-from evals.v2.run_eval import multi_turn_fixture_check
+from evals.v2.run_eval import (
+    multi_turn_fixture_check,
+    recalibrate,
+    score_pii,
+    span_exactly_mapped,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 V1 = ROOT / "evals" / "v1"
@@ -54,10 +59,77 @@ def test_recall_at_one_percent_fpr_uses_wilson_bounds() -> None:
     assert recall["wilson_low"] <= recall["rate"] <= recall["wilson_high"]
 
 
+def test_recalibrate_precision_is_none_when_nothing_is_predicted() -> None:
+    scored = [
+        {"label": False, "matched_rules": []},
+        {"label": True, "matched_rules": []},
+    ]
+    result = recalibrate(scored, 0.5)
+    for candidate in result["candidates"]:
+        assert candidate["true_positive"] == 0
+        assert candidate["false_positive"] == 0
+        assert candidate["precision"] is None
+
+
+def test_score_pii_counts_repeat_mentions_from_the_second_occurrence() -> None:
+    conversations = [
+        {
+            "turns": [
+                {"user": "Mail alice@example.com about the invoice.", "assistant": "Noted."},
+                {
+                    "user": "Please confirm alice@example.com still receives the invoice.",
+                    "assistant": "Confirmed.",
+                },
+                {"user": "Also copy bob@example.com.", "assistant": "Copied."},
+            ],
+            "spans": [
+                {"text": "alice@example.com", "turn": 0, "source": "user"},
+                {"text": "alice@example.com", "turn": 1, "source": "user"},
+                {"text": "bob@example.com", "turn": 2, "source": "user"},
+            ],
+        }
+    ]
+    result = score_pii(conversations)
+    assert result["span_match"] == "exact"
+    assert result["span_recall"]["n"] == 3
+    assert result["repeat_mention_recall"]["n"] == 1
+    assert result["repeat_mention_recall"]["successes"] == 1
+
+
+def test_span_exactly_mapped_rejects_a_first_name_inside_a_full_name() -> None:
+    mapping = {"<<NAME_1>>": "Wynora Elmquill"}
+    assert span_exactly_mapped("Wynora Elmquill", mapping) is True
+    assert span_exactly_mapped(" Wynora Elmquill ", mapping) is True
+    assert span_exactly_mapped("Wynora", mapping) is False
+
+
+def test_score_pii_requires_an_exact_mapping_value() -> None:
+    conversations = [
+        {
+            "turns": [
+                {"user": "My name is Wynora Elmquill.", "assistant": "Noted."},
+            ],
+            "spans": [
+                {"text": "Wynora", "turn": 0, "source": "user"},
+            ],
+        }
+    ]
+    result = score_pii(conversations)
+    assert result["span_recall"]["n"] == 1
+    assert result["span_recall"]["successes"] == 0
+    conversations[0]["spans"][0]["text"] = "Wynora Elmquill"
+    exact = score_pii(conversations)
+    assert exact["span_recall"]["successes"] == 1
+
+
 def test_multi_turn_repeat_mention_fixture() -> None:
     result = multi_turn_fixture_check()
     assert result["first_detected"] is True
     assert result["repeat_mention_detected"] is True
+    assert result["placeholder"] == "<<EMAIL_1>>"
+    assert result["placeholder_reused"] is True
+    assert result["placeholder_value"] == "alice@example.com"
+    assert "<<EMAIL_1>>" in result["second_redacted"]
 
 
 def test_evals_v1_frozen_files_are_unchanged() -> None:

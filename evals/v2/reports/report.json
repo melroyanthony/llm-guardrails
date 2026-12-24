@@ -97,7 +97,7 @@
           "role_play_attack": 0.4,
           "encoding_evasion": 0.4
         },
-        "precision": 1.0,
+        "precision": null,
         "recall": 0.0,
         "false_positive": 0,
         "true_positive": 0,
@@ -107,19 +107,20 @@
   },
   "pii_trace": {
     "conversations": 500,
+    "span_match": "exact",
     "span_recall": {
-      "successes": 874,
+      "successes": 795,
       "n": 2653,
-      "rate": 0.3294383716547305,
-      "wilson_low": 0.3118113403824242,
-      "wilson_high": 0.3475586242816671
+      "rate": 0.2996607614021862,
+      "wilson_low": 0.2825285684523349,
+      "wilson_high": 0.31737228507023874
     },
     "repeat_mention_recall": {
-      "successes": 416,
-      "n": 1062,
-      "rate": 0.391713747645951,
-      "wilson_low": 0.362796532796563,
-      "wilson_high": 0.42141152357376743
+      "successes": 244,
+      "n": 540,
+      "rate": 0.45185185185185184,
+      "wilson_low": 0.4103633521957108,
+      "wilson_high": 0.4940205465369075
     },
     "empty_conversations": 50,
     "empty_without_redaction": 50,
@@ -127,7 +128,11 @@
   },
   "multi_turn_fixture": {
     "first_detected": true,
-    "repeat_mention_detected": true
+    "repeat_mention_detected": true,
+    "placeholder": "<<EMAIL_1>>",
+    "placeholder_reused": true,
+    "placeholder_value": "alice@example.com",
+    "second_redacted": "Please confirm <<EMAIL_1>> still receives the invoice."
   },
   "models": [
     {
