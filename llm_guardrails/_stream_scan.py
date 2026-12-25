@@ -158,9 +158,13 @@ _REDACT_RIGHT_CONTEXT = 24
 MAX_PRIVATE_KEY_HOLD = 65_536
 
 # A suffix that can still grow into a match, or still change a word boundary.
-_EMAIL_WORD_OPEN = re.compile(r"[A-Za-z0-9._%+-]+(?:@[A-Za-z0-9.-]*)?$")
-_EMAIL_AT_OPEN = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]*$")
-_NAME_OPEN = re.compile(r"[A-Z][a-z]*(?:\s+[A-Z][a-z]*)?\s*$")
+_EMAIL_WORD_OPEN = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+(?:@[A-Za-z0-9.-]*)?$")
+_EMAIL_AT_OPEN = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]*$")
+_LATIN_UPPER = "A-ZÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞ"
+_LATIN_LOWER = "a-zàáâãäåæçèéêëìíîïðñòóôõöøùúûüýþÿ"
+_NAME_OPEN = re.compile(
+    rf"[{_LATIN_UPPER}][{_LATIN_LOWER}]*(?:\s+[{_LATIN_UPPER}][{_LATIN_LOWER}]*)?\s*$"
+)
 _COMMON_OPEN_SUFFIXES = (
     re.compile(r"\+?[\d(][\d ().+-]*$"),
     re.compile(r"\d{1,2}(?:[/-]\d{0,2}(?:[/-]\d{0,4})?)?$"),
@@ -181,13 +185,27 @@ _COMMON_OPEN_SUFFIXES = (
     re.compile(r"-----[A-Z ]*$"),
     re.compile(r"(?i)\bauthorization\s*:?\s*$"),
     re.compile(r"<<[A-Z0-9_]*>{0,2}$"),
+    re.compile(r"(?i)\bIE(?:\d{0,2}(?: ?[A-Z]{0,4}(?: ?\d{0,4}){0,4})?)?$"),
+    re.compile(r"(?i)(?:[0-9a-f]{1,4}:){1,7}[0-9a-f]{0,4}$"),
+    re.compile(r"(?i)(?<![0-9a-f:])::(?:[0-9a-f]{0,4}:?){0,7}$"),
+    re.compile(r"(?i)(?<![0-9a-f:])(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f]{0,4}$"),
+    re.compile(r":$"),
 )
 _OPEN_SUFFIXES = (_EMAIL_WORD_OPEN, _NAME_OPEN, *_COMMON_OPEN_SUFFIXES)
 # Preview requires '@' so a capitalized word such as STOP stays visible to a blocking stream guard.
 _SECRET_OPEN_SUFFIXES = (_EMAIL_AT_OPEN, *_COMMON_OPEN_SUFFIXES)
 _PRIVATE_BEGIN = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
 _PRIVATE_END = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
-_OPEN_CONTINUE = re.compile(r"^[A-Za-z0-9._%+\-@=:/'\"\\<>]*$")
+_OPEN_CONTINUE = re.compile(r"^[\w._%+\-@=:/'\"\\<>()]*$", re.UNICODE)
+_SPACE_CONTINUE = re.compile(r"^[\w\s._%+\-@=:/'\"\\<>()]*$", re.UNICODE)
+_SPACE_OPEN = (
+    _NAME_OPEN,
+    re.compile(r"\+?[\d(][\d ().+-]*$"),
+    re.compile(r"(?i)\bIE(?:\d{0,2}(?: ?[A-Z]{0,4}(?: ?\d{0,4}){0,4})?)?$"),
+    re.compile(r"(?i)(?:authorization\s*:?\s*)?bearer(?:\s+[A-Za-z0-9_\-.=]*)?$"),
+    re.compile(r"-----BEGIN [A-Z0-9 -]*$"),
+)
+_LONG_HOLD = 32
 
 
 def _open_continues(held: str, chunk: str) -> bool:
@@ -196,7 +214,11 @@ def _open_continues(held: str, chunk: str) -> bool:
         return True
     if "-----BEGIN" in held and "-----END" not in held:
         return "-----END" not in chunk
-    return _OPEN_CONTINUE.fullmatch(chunk) is not None
+    if _OPEN_CONTINUE.fullmatch(chunk) is not None:
+        return True
+    if _SPACE_CONTINUE.fullmatch(chunk) is None:
+        return False
+    return any(pattern.search(held) for pattern in _SPACE_OPEN)
 
 
 def _apply_spans(
@@ -232,6 +254,26 @@ def _pii_spans(
     return spans
 
 
+def _retreat_cut_before_matches(
+    text: str,
+    cut: int,
+    allow: tuple[str, ...] | None,
+    deny: tuple[str, ...] | None,
+    stage: object | None,
+) -> int:
+    """Move ``cut`` back so it does not land inside a secret or PII match."""
+    secrets = list(scan_secrets(text))
+    for start, end, _label, _matched in secrets:
+        if start < cut < end:
+            cut = start
+    for start, end, _label, _matched in _pii_spans(text, allow, deny, stage):
+        if any(not (end <= left or start >= right) for left, right, _lab, _txt in secrets):
+            continue
+        if start < cut < end:
+            cut = start
+    return cut
+
+
 def unstable_redact_start(
     text: str,
     allow: tuple[str, ...] | None = None,
@@ -259,7 +301,11 @@ def unstable_redact_start(
         needs_right_context = (
             label in {"NAME", "DATE_OF_BIRTH"} and len(text) - end < _REDACT_RIGHT_CONTEXT
         )
-        if end >= len(text) or end > hold or needs_right_context:
+        # Labels with more than one pattern are numbered in pattern order
+        # by the full redactor. Hold them until the stream ends so the
+        # placeholder numbers match ``post_process``.
+        delayed_label = label in {"IP_ADDRESS", "SSN"}
+        if end >= len(text) or end > hold or needs_right_context or delayed_label:
             hold = min(hold, start)
     return hold
 
@@ -322,7 +368,10 @@ class StreamRedactor:
             return self.emitted
         end = self.length
         if not complete:
-            end = self._preview_safe_end()
+            if self.hold_from is not None and self.length - self.hold_from >= _LONG_HOLD:
+                end = self.hold_from
+            else:
+                end = self._preview_safe_end()
             if end <= self.released:
                 return self.emitted
         pending = self._redact_range(
@@ -336,7 +385,10 @@ class StreamRedactor:
     def _preview_safe_end(self) -> int:
         """Keep ordinary held words visible, and hide a trailing secret or PII prefix."""
         window_start = max(0, self.released - _REDACT_LOOKBEHIND)
-        window = self._slice(window_start, self.length)
+        # Short ordinary tails stay visible. A long held token is handled
+        # by the caller through hold_from, so this scan stays bounded.
+        scan_floor = max(window_start, self.length - (_REDACT_LOOKBEHIND * 2))
+        window = self._slice(scan_floor, self.length)
         hold = len(window)
         for pattern in _SECRET_OPEN_SUFFIXES:
             match = pattern.search(window)
@@ -348,7 +400,7 @@ class StreamRedactor:
         for start, end, _label, _matched in _pii_spans(window, self.allow, self.deny, self.stage):
             if end >= len(window):
                 hold = min(hold, start)
-        return window_start + hold
+        return scan_floor + hold
 
     def _release(self, *, hold: int, final: bool, chunk: str = "") -> str:
         cut = self.length if final else self._safe_cut(hold, chunk)
@@ -424,31 +476,37 @@ class StreamRedactor:
 
     def _safe_cut(self, hold: int, chunk: str) -> int:
         if self.private_from is not None:
-            cut = self.private_from
-            cut = max(cut, self.released)
-            limit = max(self.released, self.length - hold)
-            return min(cut, limit, self.length)
-        held_tail = self._tail(48)
-        if self.hold_from is not None and _open_continues(held_tail, chunk):
-            cut = self.hold_from
+            safe = max(self.private_from, self.released)
+            if self.hold_from is not None:
+                safe = min(safe, max(self.hold_from, self.released))
         else:
-            window_start = max(0, self.released - _REDACT_LOOKBEHIND)
-            # A long open candidate stays held. Rescan only the recent tail
-            # plus lookbehind, then keep the earlier hold point.
-            if self.hold_from is not None and self.length - self.hold_from > _REDACT_LOOKBEHIND:
-                window_start = max(self.hold_from, self.length - _REDACT_LOOKBEHIND - len(chunk))
-            window = self._slice(window_start, self.length)
-            if self.length - window_start > _REDACT_LOOKBEHIND + len(chunk) + 80:
-                window = self._tail(_REDACT_LOOKBEHIND + len(chunk) + 80)
-                window_start = self.length - len(window)
-            relative = unstable_redact_start(window, self.allow, self.deny, self.stage)
-            cut = window_start + relative
-            if self.hold_from is not None and cut > self.hold_from and relative == 0:
-                cut = self.hold_from
-            self.hold_from = cut if cut < self.length else None
-        cut = max(cut, self.released)
-        limit = max(self.released, self.length - hold)
-        return min(cut, limit, self.length)
+            held_tail = self._tail(48)
+            if self.hold_from is not None and _open_continues(held_tail, chunk):
+                safe = self.hold_from
+            else:
+                window_start = max(0, self.released - _REDACT_LOOKBEHIND)
+                if self.hold_from is not None:
+                    window_start = min(window_start, max(0, self.hold_from - _REDACT_LOOKBEHIND))
+                window = self._slice(window_start, self.length)
+                relative = unstable_redact_start(window, self.allow, self.deny, self.stage)
+                safe = window_start + relative
+                if self.hold_from is not None and safe > self.hold_from and relative == 0:
+                    safe = self.hold_from
+                self.hold_from = safe if safe < self.length else None
+            safe = max(safe, self.released)
+        if hold:
+            limit = max(self.released, self.length - hold)
+            safe = min(safe, limit, self.length)
+        else:
+            safe = min(safe, self.length)
+        if safe <= self.released:
+            return self.released
+        window_start = max(0, self.released - _REDACT_LOOKBEHIND)
+        window = self._slice(window_start, self.length)
+        relative = _retreat_cut_before_matches(
+            window, safe - window_start, self.allow, self.deny, self.stage
+        )
+        return max(self.released, window_start + relative)
 
     def _compact(self) -> None:
         if len(self.parts) > 32:

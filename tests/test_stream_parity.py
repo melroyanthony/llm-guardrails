@@ -1,0 +1,230 @@
+"""Streaming redaction matches post_process and stays linear on long tokens."""
+
+from __future__ import annotations
+
+import random
+import time
+
+import pytest
+
+from llm_guardrails.pipeline import GuardrailsPipeline
+
+_SEED = 148
+_MODES = ("detect", "holdback")
+
+
+def _digits(seed: int, width: int) -> str:
+    return f"{seed:0{width}d}"[-width:]
+
+
+def _irish_iban() -> str:
+    bank = "AIBK"
+    sort = _digits(93_1152, 6)
+    account = _digits(12_345_678, 8)
+    bban = f"{bank}{sort}{account}"
+    rearranged = f"{bban}IE00"
+    numeric = "".join(str(ord(ch) - 55) if ch.isalpha() else ch for ch in rearranged)
+    check = 98 - (int(numeric) % 97)
+    return f"IE{check:02d}{bban}"
+
+
+def _spaced(compact: str) -> str:
+    return " ".join(compact[index : index + 4] for index in range(0, len(compact), 4))
+
+
+def _pem(body_len: int) -> str:
+    begin = "-----BEGIN " + "PRIVATE KEY-----"
+    end = "-----END " + "PRIVATE KEY-----"
+    return begin + "\n" + ("A" * body_len) + "\n" + end
+
+
+def _jwt(length: int) -> str:
+    header = "eyJ" + ("A" * 17)
+    payload = "eyJ" + ("B" * 17)
+    remain = length - len(header) - 1 - len(payload) - 1
+    return header + "." + payload + "." + ("C" * remain)
+
+
+def _openai_token(length: int) -> str:
+    prefix = "sk-" + "proj-"
+    return prefix + ("x" * (length - len(prefix)))
+
+
+def _luhn_card() -> str:
+    body = "411111111111111"
+    digits = [int(ch) for ch in body]
+    checksum = 0
+    parity = (len(digits) + 1) % 2
+    for index, digit in enumerate(digits):
+        if index % 2 == parity:
+            digit *= 2
+            if digit > 9:
+                digit -= 9
+        checksum += digit
+    return body + str((10 - (checksum % 10)) % 10)
+
+
+def _chunks(text: str, size: int) -> list[str]:
+    return [text[index : index + size] for index in range(0, len(text), size)]
+
+
+def _random_chunks(text: str, seed: int, low: int = 1, high: int = 7) -> list[str]:
+    rng = random.Random(seed)  # noqa: S311
+    chunks: list[str] = []
+    index = 0
+    while index < len(text):
+        width = rng.randint(low, high)
+        chunks.append(text[index : index + width])
+        index += width
+    return chunks
+
+
+def _blob(events: list) -> str:
+    parts: list[str] = []
+    for event in events:
+        parts.append(event.chunk)
+        parts.append(event.text)
+        for result in event.results:
+            parts.append(result.text)
+    return "".join(parts)
+
+
+def _assert_parity(text: str, chunks: list[str], mode: str, needles: tuple[str, ...]) -> None:
+    pipeline = GuardrailsPipeline(redact_output=True)
+    expected = pipeline.post_process(text).final_text
+    events = list(pipeline.stream_output(chunks, mode=mode))
+    blob = _blob(events)
+    for needle in needles:
+        if needle:
+            assert needle not in blob
+            assert needle not in expected
+    assert events[-1].text == expected
+    joined = "".join(event.chunk for event in events)
+    assert joined == expected or events[-1].chunk == ""
+    assert events[-1].text == expected
+
+
+def _cases() -> list[tuple[str, str, tuple[str, ...]]]:
+    pem = _pem(420)
+    pem_long = _pem(1960)
+    jwt_short = _jwt(200)
+    jwt_long = _jwt(580)
+    openai = _openai_token(128)
+    iban = _spaced(_irish_iban())
+    name = "José García"
+    ipv6_full = "2001:db8:85a3::8a2e:370:7334"
+    ipv6_compressed = "2001:db8::1"
+    ipv6_loopback = "::1"
+    return [
+        ("pem", "key\n" + pem + "\ndone", (pem, "A" * 32, "BEGIN " + "PRIVATE KEY")),
+        ("pem-long", "key\n" + pem_long + "\ndone", (pem_long, "A" * 32)),
+        ("jwt-200", "tok " + jwt_short + " end", (jwt_short, jwt_short[:24])),
+        ("jwt-580", "tok " + jwt_long + " end", (jwt_long, jwt_long[:24])),
+        ("openai", "key " + openai + " end", (openai, openai[:16])),
+        ("iban", "Account " + iban + " done", (iban, iban.replace(" ", ""))),
+        ("name", "My name is " + name + ".", (name, "José", "García")),
+        ("ipv6-full", "Host " + ipv6_full + " up", (ipv6_full,)),
+        ("ipv6-compressed", "Host " + ipv6_compressed + " up", (ipv6_compressed,)),
+        ("ipv6-loopback", "Host " + ipv6_loopback + " up", (ipv6_loopback,)),
+    ]
+
+
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize("size", [1, 2, 3, 5, 7])
+@pytest.mark.parametrize("case", _cases(), ids=lambda item: item[0])
+def test_stream_matches_post_process_for_long_and_multipart_values(
+    mode: str, size: int, case: tuple[str, str, tuple[str, ...]]
+) -> None:
+    _label, text, needles = case
+    _assert_parity(text, _chunks(text, size), mode, needles)
+
+
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize("seed", [1, 7, 19, 148])
+@pytest.mark.parametrize("case", _cases(), ids=lambda item: item[0])
+def test_random_small_chunks_match_post_process(
+    mode: str, seed: int, case: tuple[str, str, tuple[str, ...]]
+) -> None:
+    _label, text, needles = case
+    _assert_parity(text, _random_chunks(text, seed), mode, needles)
+
+
+def _labelled_reply(rng: random.Random) -> tuple[str, tuple[str, ...]]:
+    email = "user" + str(rng.randint(10, 99)) + "@example.com"
+    phone = "555-" + _digits(rng.randint(100, 999), 3) + "-" + _digits(rng.randint(1000, 9999), 4)
+    ssn = "078-05-" + _digits(rng.randint(1000, 9999), 4)
+    card = _luhn_card()
+    ipv4 = "192.0.2." + str(rng.randint(1, 9))
+    ipv6 = "2001:db8::" + format(rng.randint(1, 15), "x")
+    dob = "0" + str(rng.randint(1, 9)) + "/1" + str(rng.randint(0, 2)) + "/1990"
+    name = "José García"
+    iban = _spaced(_irish_iban())
+    aws = "AKIA" + ("A" * 16)
+    github = "ghp_" + ("b" * 36)
+    github_pat = "github_pat_" + ("c" * 22)
+    anthropic = "sk-" + "ant-" + ("d" * 24)
+    openai = _openai_token(48)
+    xai = "xai-" + ("e" * 24)
+    stripe = "sk_" + "live_" + ("f" * 16)
+    slack = "xoxb-" + "1234567890-abcdef"
+    jwt = _jwt(rng.randint(80, 200))
+    pem = _pem(rng.randint(64, 180))
+    bearer = "abcdEFGH" + "1234abcd" + "EFGH1234"
+    assigned = 'api_key = "' + ("ghijKLMN" + "1234opqr" + "5678stuv") + '"'
+    long_jwt = _jwt(min(2000, rng.randint(400, 800)))
+    values = (
+        email,
+        phone,
+        ssn,
+        card,
+        ipv4,
+        ipv6,
+        dob,
+        name,
+        iban,
+        aws,
+        github,
+        github_pat,
+        anthropic,
+        openai,
+        xai,
+        stripe,
+        slack,
+        jwt,
+        pem,
+        bearer,
+        "ghijKLMN" + "1234opqr" + "5678stuv",
+        long_jwt,
+    )
+    text = (
+        f"mail {email} call {phone} ssn {ssn} card {card} ip {ipv4} ip6 {ipv6} "
+        f"born {dob} My name is {name}. Account {iban} "
+        f"aws {aws} gh {github} pat {github_pat} ant {anthropic} oai {openai} "
+        f"xai {xai} stripe {stripe} slack {slack} jwt {jwt} pem {pem} "
+        f"Bearer {bearer} {assigned} long {long_jwt} done"
+    )
+    return text, values
+
+
+@pytest.mark.parametrize("mode", _MODES)
+def test_random_differential_parity_covers_every_redactor_label(mode: str) -> None:
+    rng = random.Random(_SEED)  # noqa: S311
+    for _ in range(8):
+        text, needles = _labelled_reply(rng)
+        chunks = _random_chunks(text, rng.randint(1, 10_000), low=1, high=60)
+        _assert_parity(text, chunks, mode, needles)
+
+
+@pytest.mark.parametrize("mode", _MODES)
+def test_unbroken_runs_scale_linearly(mode: str) -> None:
+    pipeline = GuardrailsPipeline(redact_output=True)
+    timings: dict[int, float] = {}
+    for size in (1000, 4000, 8000, 16000):
+        text = "a" * size
+        started = time.perf_counter()
+        events = list(pipeline.stream_output(_chunks(text, 4), mode=mode))
+        timings[size] = time.perf_counter() - started
+        assert events[-1].text == text
+    assert timings[16000] < 2.5
+    assert timings[16000] < max(timings[1000], 0.01) * 40
+    assert timings[8000] < max(timings[1000], 0.01) * 24
