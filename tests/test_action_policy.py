@@ -27,7 +27,7 @@ POLICY = ActionPolicy(
         "fetch": {"url": "url"},
         "run_sql": {"query": "sql"},
         "shell": {"command": "command"},
-        "lookup": {"command": "command"},
+        "lookup": {"command": "command", "token": "text"},
     },
 )
 
@@ -405,3 +405,149 @@ def test_guard_action_records_an_observe_guard_span():
     pipeline.guard_action({"tool": "lookup", "arguments": {}})
     names = [span.name for span in spans.get_finished_spans()]
     assert "guard action_policy" in names
+
+
+def test_missing_arg_types_denies_metadata_url_when_allow_hosts_is_set():
+    pipeline = GuardrailsPipeline(
+        action_policy=ActionPolicy(allow_tools=["fetch"], allow_hosts=["api.example.com"])
+    )
+    decision = pipeline.guard_action(
+        {
+            "tool": "fetch",
+            "arguments": {"url": "http://169.254.169.254/latest/meta-data"},
+        }
+    )
+    assert decision.allowed is False
+    assert any("url" in reason for reason in decision.reasons)
+
+
+def test_missing_arg_types_denies_paths_outside_the_workspace():
+    pipeline = GuardrailsPipeline(
+        action_policy=ActionPolicy(allow_tools=["read_file"], workspace_root="/srv/app")
+    )
+    for path in ["/etc/passwd", "../../etc/passwd"]:
+        decision = pipeline.guard_action({"tool": "read_file", "arguments": {"path": path}})
+        assert decision.allowed is False, path
+        assert any("path" in reason for reason in decision.reasons), path
+
+
+def test_missing_arg_types_denies_shell_command():
+    pipeline = GuardrailsPipeline(action_policy=ActionPolicy(allow_tools=["shell"]))
+    decision = pipeline.guard_action({"tool": "shell", "arguments": {"command": "rm -rf /; id"}})
+    assert decision.allowed is False
+    assert any("command" in reason for reason in decision.reasons)
+
+
+def test_missing_arg_types_denies_destructive_sql():
+    pipeline = GuardrailsPipeline(action_policy=ActionPolicy(allow_tools=["run_sql"]))
+    decision = pipeline.guard_action(
+        {"tool": "run_sql", "arguments": {"query": "DROP TABLE users"}}
+    )
+    assert decision.allowed is False
+    assert any("query" in reason for reason in decision.reasons)
+
+
+def test_undeclared_sibling_string_argument_is_denied():
+    pipeline = GuardrailsPipeline(
+        action_policy=ActionPolicy(
+            allow_tools=["fetch"],
+            allow_hosts=["api.example.com"],
+            arg_types={"fetch": {"url": "url"}},
+        )
+    )
+    decision = pipeline.guard_action(
+        {
+            "tool": "fetch",
+            "arguments": {
+                "url": "https://api.example.com/v1",
+                "address": "http://169.254.169.254/latest/meta-data",
+            },
+        }
+    )
+    assert decision.allowed is False
+    assert any("address" in reason for reason in decision.reasons)
+
+
+def test_undeclared_strings_inside_arrays_are_denied():
+    pipeline = GuardrailsPipeline(
+        action_policy=ActionPolicy(allow_tools=["fetch"], allow_hosts=["api.example.com"])
+    )
+    decision = pipeline.guard_action(
+        {
+            "tool": "fetch",
+            "arguments": {"urls": [["http://169.254.169.254/latest/meta-data"]]},
+        }
+    )
+    assert decision.allowed is False
+    assert any("urls" in reason for reason in decision.reasons)
+
+
+def test_text_declaration_allows_prose_but_still_checks_nul_and_secrets():
+    pipeline = GuardrailsPipeline(
+        action_policy=ActionPolicy(
+            allow_tools=["chat"],
+            arg_types={"chat": {"body": "text"}},
+        )
+    )
+    prose = pipeline.guard_action(
+        {
+            "tool": "chat",
+            "arguments": {
+                "body": "see http://169.254.169.254/notes and ../etc/passwd",
+            },
+        }
+    )
+    nul = pipeline.guard_action({"tool": "chat", "arguments": {"body": "hello\x00world"}})
+    secret = "AKIA" + "IOSFODNN7EXAMPLE"
+    leaked = pipeline.guard_action({"tool": "chat", "arguments": {"body": secret}})
+    assert prose.allowed is True
+    assert nul.allowed is False
+    assert leaked.allowed is False
+    assert any("secret" in reason for reason in leaked.reasons)
+
+
+def test_unknown_tool_name_in_arg_types_is_rejected():
+    from pydantic import ValidationError
+
+    try:
+        ActionPolicy(allow_tools=["fetch"], arg_types={"fech": {"url": "url"}})
+    except ValidationError as exc:
+        assert "fech" in str(exc)
+        return
+    raise AssertionError("unknown arg_types tool was accepted")
+
+
+def test_arg_types_tool_names_match_allow_list_without_regard_to_case():
+    pipeline = GuardrailsPipeline(
+        action_policy=ActionPolicy(
+            allow_tools=["Fetch"],
+            arg_types={"fetch": {"url": "url"}},
+        )
+    )
+    decision = pipeline.guard_action(
+        {"tool": "fetch", "arguments": {"url": "https://api.example.com/v1"}}
+    )
+    assert decision.allowed is True
+
+
+def test_mcp_tool_names_in_arg_types_are_accepted():
+    pipeline = GuardrailsPipeline(
+        action_policy=ActionPolicy(
+            mcp_tools={"files": ["read_file"]},
+            workspace_root="/srv/app",
+            arg_types={"read_file": {"path": "path"}},
+        )
+    )
+    decision = pipeline.guard_action(
+        {"tool": "read_file", "arguments": {"path": "notes.txt"}, "server": "files"}
+    )
+    assert decision.allowed is True
+
+
+def test_unknown_arg_types_kind_is_rejected_at_evaluate():
+    from llm_guardrails.action_policy import evaluate_call
+
+    policy = ActionPolicy(allow_tools=["fetch"], arg_types={"fetch": {"url": "uri"}})
+    decision = evaluate_call({"tool": "fetch", "arguments": {}}, policy)
+    assert decision.allowed is False
+    assert any("arg_types" in reason for reason in decision.reasons)

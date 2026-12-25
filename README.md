@@ -65,7 +65,7 @@ pipeline = GuardrailsPipeline(injection_blocking=True)
 | PII | Input, and output when `redact_output=True` | Eight labels. Placeholders restore from the caller map. Phones include `+353` and `+44`. An Irish IBAN must pass mod-97 |
 | Secrets | Output when `redact_output=True` | Structured keys, tokens, JWTs, and private-key blocks |
 | Injection | Prompt, plus `guard_context` | Regex score, advisory by default. Optional experimental ONNX stage takes the max. `guard_context` still sets `blocked` when any item is an injection |
-| `guard_action` | One tool or MCP call | Deny by default. A missing policy, or `allow_tools` left unset, denies the call. Only declared `arg_types` are checked |
+| `guard_action` | One tool or MCP call | Deny by default. A missing policy, or `allow_tools` left unset, denies the call. A string argument with no `arg_types` entry is denied; declare `"text"` to opt out of host, path, shell, and SQL checks |
 | Output | Reply | Max length, top-level JSON type, keywords, and `hedging_score`. `PostProcessResult.blocked` reports an output block. `redact_output` is off by default |
 | OpenTelemetry | Pipeline guard calls | `ferroguard[otel]`. No prompt or reply text on the span |
 
