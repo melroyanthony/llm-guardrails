@@ -49,6 +49,7 @@
 ### Bug Fixes
 
 * fix(stream): emit redacted output in stream_output, keep guard result text redacted, and cap unclosed private-key holds (#148)
+* Correction: the v0.8.6 streaming fix was incomplete and is superseded by v0.10.1 (GHSA-j7pm-v4q4-rrwh, #148). Long or multi-part matches and chunk cuts could still leak raw secrets or PII and trigger quadratic scans.
 
 ## [0.8.5](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.8.5) (2026-12-23)
 

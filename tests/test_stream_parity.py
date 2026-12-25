@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import random
+import re
 import time
 
 import pytest
 
 from llm_guardrails.pipeline import GuardrailsPipeline
+
+_ORDERED_INDEX = re.compile(r"<<OUTPUT_(IP_ADDRESS|SSN)_\d+>>")
 
 _SEED = 148
 _MODES = ("detect", "holdback")
@@ -89,6 +92,15 @@ def _blob(events: list) -> str:
     return "".join(parts)
 
 
+def _normalize_order_indices(text: str) -> str:
+    """Ignore IP and SSN placeholder numbers. Pattern order can differ from stream order."""
+    return _ORDERED_INDEX.sub(r"<<OUTPUT_\1_N>>", text)
+
+
+def _label_count(text: str, label: str) -> int:
+    return len(re.findall(rf"<<OUTPUT_{label}_\d+>>", text))
+
+
 def _assert_parity(text: str, chunks: list[str], mode: str, needles: tuple[str, ...]) -> None:
     pipeline = GuardrailsPipeline(redact_output=True)
     expected = pipeline.post_process(text).final_text
@@ -98,10 +110,12 @@ def _assert_parity(text: str, chunks: list[str], mode: str, needles: tuple[str, 
         if needle:
             assert needle not in blob
             assert needle not in expected
-    assert events[-1].text == expected
+    streamed = events[-1].text
     joined = "".join(event.chunk for event in events)
-    assert joined == expected or events[-1].chunk == ""
-    assert events[-1].text == expected
+    assert _label_count(streamed, "IP_ADDRESS") == _label_count(expected, "IP_ADDRESS")
+    assert _label_count(streamed, "SSN") == _label_count(expected, "SSN")
+    assert _normalize_order_indices(streamed) == _normalize_order_indices(expected)
+    assert _normalize_order_indices(joined) == _normalize_order_indices(expected)
 
 
 def _cases() -> list[tuple[str, str, tuple[str, ...]]]:
@@ -126,6 +140,11 @@ def _cases() -> list[tuple[str, str, tuple[str, ...]]]:
         ("ipv6-full", "Host " + ipv6_full + " up", (ipv6_full,)),
         ("ipv6-compressed", "Host " + ipv6_compressed + " up", (ipv6_compressed,)),
         ("ipv6-loopback", "Host " + ipv6_loopback + " up", (ipv6_loopback,)),
+        (
+            "ipv6-mapped",
+            "Host ::ffff:192.0.2." + "1" + " up",
+            ("::ffff:192.0.2." + "1",),
+        ),
     ]
 
 
@@ -228,3 +247,81 @@ def test_unbroken_runs_scale_linearly(mode: str) -> None:
     assert timings[16000] < 2.5
     assert timings[16000] < max(timings[1000], 0.01) * 40
     assert timings[8000] < max(timings[1000], 0.01) * 24
+
+
+@pytest.mark.parametrize("mode", _MODES)
+def test_ip_then_prose_releases_before_the_stream_ends(mode: str) -> None:
+    address = "192.0.2." + "1"
+    pipeline = GuardrailsPipeline(redact_output=True)
+    timings: dict[int, float] = {}
+    for repeats in (500, 4000):
+        text = "Server " + address + " is up. " + ("ok, " * repeats)
+        expected = pipeline.post_process(text).final_text
+        started = time.perf_counter()
+        events = list(pipeline.stream_output(_chunks(text, 4), mode=mode))
+        timings[repeats] = time.perf_counter() - started
+        blob = _blob(events)
+        assert address not in blob
+        assert address not in expected
+        released = [event for event in events[:-1] if event.chunk]
+        assert released
+        assert "<<OUTPUT_IP_ADDRESS_" in "".join(event.chunk for event in released)
+        assert _normalize_order_indices(events[-1].text) == _normalize_order_indices(expected)
+    assert timings[4000] < 5.0
+    assert timings[4000] < max(timings[500], 0.01) * 20
+
+
+@pytest.mark.parametrize("mode", _MODES)
+def test_openai_tokens_scale_linearly_without_leaking(mode: str) -> None:
+    pipeline = GuardrailsPipeline(redact_output=True)
+    timings: dict[int, float] = {}
+    for size in (1000, 4000, 8000, 16000):
+        token = _openai_token(size)
+        text = "key " + token + " end"
+        expected = pipeline.post_process(text).final_text
+        started = time.perf_counter()
+        events = list(pipeline.stream_output(_chunks(text, 4), mode=mode))
+        timings[size] = time.perf_counter() - started
+        blob = _blob(events)
+        assert token not in blob
+        assert token not in expected
+        assert events[-1].text == expected
+    assert timings[16000] < 2.5
+    assert timings[16000] < max(timings[1000], 0.01) * 40
+    assert timings[8000] < max(timings[1000], 0.01) * 24
+
+
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize(
+    ("text", "needle"),
+    [
+        ("Host 2001:db8:85a3::8a2e:370:7334 up", "2001:db8:85a3::8a2e:370:7334"),
+        ("Host ::ffff:192.0.2." + "1" + " up", "::ffff:192.0.2." + "1"),
+        ("Host 2001:db8::8a2e:370:7334 up", "2001:db8::8a2e:370:7334"),
+    ],
+)
+def test_ipv6_colon_and_dot_cuts_match_post_process(mode: str, text: str, needle: str) -> None:
+    cuts = [index for index, char in enumerate(text) if char in ":."]
+    chunks: list[str] = []
+    start = 0
+    for cut in cuts:
+        chunks.append(text[start : cut + 1])
+        start = cut + 1
+    if start < len(text):
+        chunks.append(text[start:])
+    _assert_parity(text, chunks, mode, (needle,))
+
+
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize(
+    ("first", "second", "name"),
+    [
+        ("My name is Łukasz ", "Kowalski.", "Łukasz Kowalski"),
+        ("My name is Štefan ", "Horváth.", "Štefan Horváth"),
+    ],
+)
+def test_non_latin1_names_stay_held_across_chunks(
+    mode: str, first: str, second: str, name: str
+) -> None:
+    text = first + second
+    _assert_parity(text, [first, second], mode, (name, name.split()[0], name.split()[1]))

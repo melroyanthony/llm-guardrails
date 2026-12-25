@@ -160,11 +160,6 @@ MAX_PRIVATE_KEY_HOLD = 65_536
 # A suffix that can still grow into a match, or still change a word boundary.
 _EMAIL_WORD_OPEN = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+(?:@[A-Za-z0-9.-]*)?$")
 _EMAIL_AT_OPEN = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]*$")
-_LATIN_UPPER = "A-ZÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞ"
-_LATIN_LOWER = "a-zàáâãäåæçèéêëìíîïðñòóôõöøùúûüýþÿ"
-_NAME_OPEN = re.compile(
-    rf"[{_LATIN_UPPER}][{_LATIN_LOWER}]*(?:\s+[{_LATIN_UPPER}][{_LATIN_LOWER}]*)?\s*$"
-)
 _COMMON_OPEN_SUFFIXES = (
     re.compile(r"\+?[\d(][\d ().+-]*$"),
     re.compile(r"\d{1,2}(?:[/-]\d{0,2}(?:[/-]\d{0,4})?)?$"),
@@ -186,12 +181,8 @@ _COMMON_OPEN_SUFFIXES = (
     re.compile(r"(?i)\bauthorization\s*:?\s*$"),
     re.compile(r"<<[A-Z0-9_]*>{0,2}$"),
     re.compile(r"(?i)\bIE(?:\d{0,2}(?: ?[A-Z]{0,4}(?: ?\d{0,4}){0,4})?)?$"),
-    re.compile(r"(?i)(?:[0-9a-f]{1,4}:){1,7}[0-9a-f]{0,4}$"),
-    re.compile(r"(?i)(?<![0-9a-f:])::(?:[0-9a-f]{0,4}:?){0,7}$"),
-    re.compile(r"(?i)(?<![0-9a-f:])(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f]{0,4}$"),
-    re.compile(r":$"),
 )
-_OPEN_SUFFIXES = (_EMAIL_WORD_OPEN, _NAME_OPEN, *_COMMON_OPEN_SUFFIXES)
+_OPEN_SUFFIXES = (_EMAIL_WORD_OPEN, *_COMMON_OPEN_SUFFIXES)
 # Preview requires '@' so a capitalized word such as STOP stays visible to a blocking stream guard.
 _SECRET_OPEN_SUFFIXES = (_EMAIL_AT_OPEN, *_COMMON_OPEN_SUFFIXES)
 _PRIVATE_BEGIN = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
@@ -199,13 +190,13 @@ _PRIVATE_END = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
 _OPEN_CONTINUE = re.compile(r"^[\w._%+\-@=:/'\"\\<>()]*$", re.UNICODE)
 _SPACE_CONTINUE = re.compile(r"^[\w\s._%+\-@=:/'\"\\<>()]*$", re.UNICODE)
 _SPACE_OPEN = (
-    _NAME_OPEN,
     re.compile(r"\+?[\d(][\d ().+-]*$"),
     re.compile(r"(?i)\bIE(?:\d{0,2}(?: ?[A-Z]{0,4}(?: ?\d{0,4}){0,4})?)?$"),
     re.compile(r"(?i)(?:authorization\s*:?\s*)?bearer(?:\s+[A-Za-z0-9_\-.=]*)?$"),
     re.compile(r"-----BEGIN [A-Z0-9 -]*$"),
 )
 _LONG_HOLD = 32
+_NAME_CONTEXT = re.compile(r"(?i)(?:\b(?:name|named|patient|mr|mrs|miss)\b|\b(?:ms|dr)\.)")
 
 
 def _open_continues(held: str, chunk: str) -> bool:
@@ -218,7 +209,88 @@ def _open_continues(held: str, chunk: str) -> bool:
         return True
     if _SPACE_CONTINUE.fullmatch(chunk) is None:
         return False
+    if _name_open_start(held) is not None or _ipv6_open_start(held) is not None:
+        return True
     return any(pattern.search(held) for pattern in _SPACE_OPEN)
+
+
+def _name_word_start(text: str, end: int, *, require_lower: bool) -> int | None:
+    """Return the start of a ``Lu Ll+`` word ending at ``end``, or ``None``."""
+    if end <= 0:
+        return None
+    index = end
+    while index > 0 and text[index - 1].islower():
+        index -= 1
+    if require_lower and index == end:
+        return None
+    if index == 0 or not text[index - 1].isupper():
+        return None
+    start = index - 1
+    if start > 0 and (text[start - 1].isalnum() or text[start - 1] == "_"):
+        return None
+    return start
+
+
+def _name_open_start(text: str) -> int | None:
+    """Return the start of a trailing partial name, including non-Latin-1 letters."""
+    end = len(text)
+    while end > 0 and text[end - 1].isspace():
+        end -= 1
+    if end == 0:
+        return None
+    second = _name_word_start(text, end, require_lower=False)
+    if second is None:
+        return None
+    first_end = second
+    while first_end > 0 and text[first_end - 1].isspace():
+        first_end -= 1
+    if first_end < second:
+        first = _name_word_start(text, first_end, require_lower=True)
+        if first is not None:
+            return first
+    return second
+
+
+def _ipv6_open_start(text: str) -> int | None:
+    """Return the start of a trailing partial IPv6 or IPv4-mapped prefix."""
+    if not text or ":" not in text:
+        return None
+    end = len(text)
+    index = end
+    dots = 0
+    saw_digit = False
+    while index > 0 and (text[index - 1].isdigit() or text[index - 1] == "."):
+        if text[index - 1] == ".":
+            dots += 1
+        else:
+            saw_digit = True
+        index -= 1
+    v4_prefix = index < end and dots <= 3 and (saw_digit or text.endswith("."))
+    if v4_prefix:
+        if index == 0 or text[index - 1] != ":":
+            v4_prefix = False
+        else:
+            end = index
+    start = end
+    groups = 0
+    hex_run = 0
+    while start > 0 and (text[start - 1] in "0123456789abcdefABCDEF:"):
+        if text[start - 1] == ":":
+            if hex_run > 4:
+                return None
+            groups += 1
+            hex_run = 0
+        else:
+            hex_run += 1
+        start -= 1
+    if hex_run > 4 or groups > 8:
+        return None
+    if start > 0 and text[start - 1].isalnum():
+        return None
+    body = text[start:]
+    if ":" not in body:
+        return None
+    return start
 
 
 def _apply_spans(
@@ -286,6 +358,12 @@ def unstable_redact_start(
         match = pattern.search(text)
         if match:
             hold = min(hold, match.start())
+    name_start = _name_open_start(text)
+    if name_start is not None:
+        hold = min(hold, name_start)
+    ipv6_start = _ipv6_open_start(text)
+    if ipv6_start is not None:
+        hold = min(hold, ipv6_start)
     begin = None
     for match in _PRIVATE_BEGIN.finditer(text):
         begin = match.start()
@@ -301,11 +379,7 @@ def unstable_redact_start(
         needs_right_context = (
             label in {"NAME", "DATE_OF_BIRTH"} and len(text) - end < _REDACT_RIGHT_CONTEXT
         )
-        # Labels with more than one pattern are numbered in pattern order
-        # by the full redactor. Hold them until the stream ends so the
-        # placeholder numbers match ``post_process``.
-        delayed_label = label in {"IP_ADDRESS", "SSN"}
-        if end >= len(text) or end > hold or needs_right_context or delayed_label:
+        if end >= len(text) or end > hold or needs_right_context:
             hold = min(hold, start)
     return hold
 
@@ -394,6 +468,12 @@ class StreamRedactor:
             match = pattern.search(window)
             if match:
                 hold = min(hold, match.start())
+        ipv6_start = _ipv6_open_start(window)
+        if ipv6_start is not None:
+            hold = min(hold, ipv6_start)
+        name_start = _name_open_start(window)
+        if name_start is not None and _NAME_CONTEXT.search(window[:name_start]):
+            hold = min(hold, name_start)
         for start, end, _label, _matched in scan_secrets(window):
             if end >= len(window):
                 hold = min(hold, start)
