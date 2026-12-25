@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## [0.10.1](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.10.1) (2026-12-25)
+
+### Bug Fixes
+
+* fix(pipeline): accept pii_mapping in pre_process for multi-turn PII
+* fix(action-policy): fail closed on undeclared string args
+* fix(stream): hold long and multi-part matches without quadratic scan
+
 ## [0.10.0](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.10.0) (2026-12-24)
 
 ### Features
