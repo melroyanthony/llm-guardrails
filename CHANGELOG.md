@@ -23,6 +23,7 @@
 ### Breaking changes
 
 * fix(action)!: close guard_action bypasses and default-deny
+* Correction: `v0.9.0`–`v0.10.0` skipped checks for string arguments omitted from `arg_types` (`GHSA-7472-2j88-6r37`, `#152`), fixed in `v0.10.1`. Upgrade: declare every string argument in `arg_types` (use `"text"` only to opt out of host/path/shell/SQL checks; NUL bytes and secrets remain denied) and fix any `arg_types` tool name not listed in `allow_tools` or `mcp_tools`.
 
 ## [0.8.9](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.8.9) (2026-12-23)
 
