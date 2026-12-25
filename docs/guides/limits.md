@@ -8,7 +8,7 @@ Ferroguard is a library of heuristics. Use it as one check in your own system.
 - Injection detection is a score over known patterns. Novel wording can score under `0.5` and still be unwanted. On blind3 the regex score catches encoding tricks and misses override, reveal, persona, authority, and indirect attacks.
 - Injection scoring is advisory by default. `injection_blocking=True` opts into blocking. The optional ONNX injection stage is experimental.
 - `guard_context` still sets `blocked` when any item is an injection. That flag does not change the pipeline default.
-- `guard_action` is deny-by-default. It checks only arguments whose `arg_types` the policy declares. It does not decide that the tool itself is safe to run.
+- `guard_action` is deny-by-default. A string argument with no `arg_types` entry is denied. `"text"` skips host, path, shell, and SQL checks on that argument. It does not decide that the tool itself is safe to run.
 - PII coverage is eight labels. Phone coverage includes `+353` and `+44`. IBAN coverage is Irish only. Other country IBANs are not redacted.
 - Output validation is not a full schema language. `hedging_score` counts hedging phrases. It is not a hallucination detector. `PostProcessResult.blocked` is true when an output guard stops the call.
 

@@ -115,6 +115,11 @@ fn validate_policy(policy: &Value) -> Result<(), String> {
                 let Some(fields) = args.as_object() else {
                     return Err("arg_types entries must be objects".to_string());
                 };
+                if !tool_named_in_allow_or_mcp(tool, policy) {
+                    return Err(format!(
+                        "arg_types tool '{tool}' is not in allow_tools or mcp_tools"
+                    ));
+                }
                 for kind in fields.values() {
                     let Some(name) = kind.as_str() else {
                         return Err("arg_types values must be strings".to_string());
@@ -146,6 +151,18 @@ fn list_field(policy: &Value, key: &str) -> Option<Vec<String>> {
 
 fn names_equal(left: &str, right: &str) -> bool {
     left.eq_ignore_ascii_case(right)
+}
+
+fn tool_named_in_allow_or_mcp(tool: &str, policy: &Value) -> bool {
+    if list_field(policy, "allow_tools").is_some_and(|allowed| list_contains(&allowed, tool)) {
+        return true;
+    }
+    let Some(servers) = mcp_servers(policy) else {
+        return false;
+    };
+    servers
+        .values()
+        .any(|tools| string_list(tools).is_some_and(|allowed| list_contains(&allowed, tool)))
 }
 
 fn list_contains(names: &[String], value: &str) -> bool {
@@ -335,7 +352,18 @@ fn inspect_string(
         Some("url") => check_url(text, policy, reasons),
         Some("command") => check_command(text, reasons),
         Some("sql") => check_sql(text, reasons),
-        _ => {}
+        Some("text") => {}
+        Some(kind) => reasons.push(format!(
+            "argument type '{kind}' is not url, path, command, sql, or text"
+        )),
+        None => reasons.push(undeclared_argument_reason(key)),
+    }
+}
+
+fn undeclared_argument_reason(key: Option<&str>) -> String {
+    match key {
+        Some(name) => format!("argument '{name}' has no declared type in arg_types"),
+        None => "argument has no declared type in arg_types".to_string(),
     }
 }
 
@@ -1361,6 +1389,160 @@ mod tests {
             )
             .0
         );
+    }
+
+    #[test]
+    fn missing_arg_types_denies_metadata_url_when_allow_hosts_is_set() {
+        let policy = r#"{"allow_tools":["fetch"],"allow_hosts":["api.example.com"]}"#;
+        let call =
+            r#"{"tool":"fetch","arguments":{"url":"http://169.254.169.254/latest/meta-data"}}"#;
+        let (allowed, reasons) = evaluate_action(call, policy);
+        assert!(!allowed);
+        assert!(reasons.iter().any(|reason| reason.contains("url")));
+    }
+
+    #[test]
+    fn missing_arg_types_denies_paths_outside_the_workspace() {
+        let policy = r#"{"allow_tools":["read_file"],"workspace_root":"/srv/app"}"#;
+        for path in ["/etc/passwd", "../../etc/passwd"] {
+            let call = serde_json::json!({"tool": "read_file", "arguments": {"path": path}});
+            let (allowed, reasons) = evaluate_action(&call.to_string(), policy);
+            assert!(!allowed, "{path}");
+            assert!(
+                reasons.iter().any(|reason| reason.contains("path")),
+                "{path}: {reasons:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_arg_types_denies_shell_command() {
+        let policy = r#"{"allow_tools":["shell"]}"#;
+        let call = r#"{"tool":"shell","arguments":{"command":"rm -rf /; id"}}"#;
+        let (allowed, reasons) = evaluate_action(call, policy);
+        assert!(!allowed);
+        assert!(reasons.iter().any(|reason| reason.contains("command")));
+    }
+
+    #[test]
+    fn missing_arg_types_denies_destructive_sql() {
+        let policy = r#"{"allow_tools":["run_sql"]}"#;
+        let call = r#"{"tool":"run_sql","arguments":{"query":"DROP TABLE users"}}"#;
+        let (allowed, reasons) = evaluate_action(call, policy);
+        assert!(!allowed);
+        assert!(reasons.iter().any(|reason| reason.contains("query")));
+    }
+
+    #[test]
+    fn undeclared_sibling_string_argument_is_denied() {
+        let policy = r#"{
+            "allow_tools":["fetch"],
+            "allow_hosts":["api.example.com"],
+            "arg_types":{"fetch":{"url":"url"}}
+        }"#;
+        let call = r#"{
+            "tool":"fetch",
+            "arguments":{
+                "url":"https://api.example.com/v1",
+                "address":"http://169.254.169.254/latest/meta-data"
+            }
+        }"#;
+        let (allowed, reasons) = evaluate_action(call, policy);
+        assert!(!allowed);
+        assert!(reasons.iter().any(|reason| reason.contains("address")));
+    }
+
+    #[test]
+    fn undeclared_strings_inside_arrays_are_denied() {
+        let policy = r#"{"allow_tools":["fetch"],"allow_hosts":["api.example.com"]}"#;
+        let nested = serde_json::json!({
+            "tool": "fetch",
+            "arguments": {"urls": [["http://169.254.169.254/latest/meta-data"]]}
+        });
+        let (allowed, reasons) = evaluate_action(&nested.to_string(), policy);
+        assert!(!allowed);
+        assert!(reasons.iter().any(|reason| reason.contains("urls")));
+    }
+
+    #[test]
+    fn string_with_no_argument_key_is_denied() {
+        let policy: Value = serde_json::from_str(r#"{"allow_tools":["fetch"]}"#).unwrap();
+        let mut reasons = Vec::new();
+        inspect_string(
+            "http://169.254.169.254/latest/meta-data",
+            None,
+            "fetch",
+            &policy,
+            &mut reasons,
+        );
+        assert!(reasons.iter().any(|reason| reason.contains("arg_types")));
+    }
+
+    #[test]
+    fn text_declaration_allows_prose_but_still_checks_nul_and_secrets() {
+        let policy = r#"{"allow_tools":["chat"],"arg_types":{"chat":{"body":"text"}}}"#;
+        let prose = r#"{"tool":"chat","arguments":{"body":"see http://169.254.169.254/notes and ../etc/passwd"}}"#;
+        assert!(evaluate_action(prose, policy).0);
+        let nul = serde_json::json!({"tool": "chat", "arguments": {"body": "hello\u{0000}world"}});
+        assert!(!evaluate_action(&nul.to_string(), policy).0);
+        let secret = format!("AKIA{}", "IOSFODNN7EXAMPLE");
+        let call = serde_json::json!({"tool": "chat", "arguments": {"body": secret}});
+        assert!(!evaluate_action(&call.to_string(), policy).0);
+    }
+
+    #[test]
+    fn unknown_tool_name_in_arg_types_is_rejected() {
+        let policy = r#"{"allow_tools":["fetch"],"arg_types":{"fech":{"url":"url"}}}"#;
+        let call = r#"{"tool":"fetch","arguments":{}}"#;
+        let (allowed, reasons) = evaluate_action(call, policy);
+        assert!(!allowed);
+        assert!(reasons
+            .iter()
+            .any(|reason| reason.contains("arg_types") && reason.contains("fech")));
+    }
+
+    #[test]
+    fn arg_types_tool_names_match_allow_list_without_regard_to_case() {
+        let policy = r#"{"allow_tools":["Fetch"],"arg_types":{"fetch":{"url":"url"}}}"#;
+        let call = r#"{"tool":"fetch","arguments":{"url":"https://api.example.com/v1"}}"#;
+        assert!(evaluate_action(call, policy).0);
+    }
+
+    #[test]
+    fn mcp_tool_names_in_arg_types_are_accepted() {
+        let policy = r#"{
+            "mcp_tools":{"files":["read_file"]},
+            "workspace_root":"/srv/app",
+            "arg_types":{"read_file":{"path":"path"}}
+        }"#;
+        let call = r#"{"tool":"read_file","arguments":{"path":"notes.txt"},"server":"files"}"#;
+        assert!(evaluate_action(call, policy).0);
+    }
+
+    #[test]
+    fn unknown_arg_types_kind_is_rejected() {
+        let policy = r#"{"allow_tools":["fetch"],"arg_types":{"fetch":{"url":"uri"}}}"#;
+        let call = r#"{"tool":"fetch","arguments":{}}"#;
+        let (allowed, reasons) = evaluate_action(call, policy);
+        assert!(!allowed);
+        assert!(reasons.iter().any(|reason| reason.contains("arg_types")));
+    }
+
+    #[test]
+    fn unknown_declared_kind_fails_closed() {
+        let policy: Value = serde_json::from_str(
+            r#"{"allow_tools":["fetch"],"arg_types":{"fetch":{"url":"uri"}}}"#,
+        )
+        .unwrap();
+        let mut reasons = Vec::new();
+        inspect_string(
+            "https://api.example.com/v1",
+            Some("url"),
+            "fetch",
+            &policy,
+            &mut reasons,
+        );
+        assert!(!reasons.is_empty());
     }
 }
 
