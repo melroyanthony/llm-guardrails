@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## [0.10.1](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.10.1) (2026-12-25)
+
+### Bug Fixes
+
+* fix(pipeline): accept pii_mapping in pre_process for multi-turn PII
+* fix(action-policy): fail closed on undeclared string args
+* fix(stream): hold long and multi-part matches without quadratic scan
+
+### Security
+
+* **`GHSA-j7pm-v4q4-rrwh` (`#148`, PR `#186`):** fixes streaming redaction leaks (long secrets, spaced IBANs, IPv6, accented/non-Latin-1 names) and quadratic stall; supersedes the incomplete `v0.8.6` streaming fix (`GHSA-248x-x494-24gx`).
+* **`GHSA-7472-2j88-6r37` (`#152`, PR `#187` — breaking policy change):** `guard_action` now fails closed on string arguments missing from `arg_types` and rejects `arg_types` tool names not in `allow_tools`/`mcp_tools` (fixes `v0.9.0`–`v0.10.0`). **Upgrade:** declare every string argument in `arg_types` (use `"text"` only as explicit opt-out).
+* **Pipeline (`#150`, PR `#184`):** `pre_process` now accepts `pii_mapping` for multi-turn PII placeholder continuity.
+
 ## [0.10.0](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.10.0) (2026-12-24)
 
 ### Features
