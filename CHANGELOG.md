@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## [0.10.2](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.10.2) (2026-12-26)
+
+### Bug Fixes
+
+* fix(pii): redact credit cards preceded by another number
+* fix(release): retry PyPI JSON 404s in release_sbom
+
 ## [0.10.1](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.10.1) (2026-12-25)
 
 ### Bug Fixes
