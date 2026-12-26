@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## [0.10.3](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.10.3) (2026-12-26)
+
+### Documentation
+
+* docs(harness): sync merge gate and pull request body
+
+### Bug Fixes
+
+* fix(pii): tighten card rule and retry overlapping stream spans
+
+### Security
+
+* **`GHSA-2v58-cjrr-ch59` (PR `#197` — complete fix):** replaces the card rule with a 5-point check (13–19 digits, Luhn, single separator kind, known-network prefix/length, word boundary) so cards preceded or followed by ordinary numbers are redacted without breaking ordinary digit strings, and retries overlapping spans in `regex_spans` (`#148`) so phone numbers immediately following a card number are redacted in streaming output.
+
 ## [0.10.2](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.10.2) (2026-12-26)
 
 ### Bug Fixes
