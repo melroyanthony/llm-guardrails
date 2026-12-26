@@ -464,6 +464,45 @@ def test_repeated_values_reuse_post_process_placeholders(
     assert "<<OUTPUT_SSN_2>>" not in events[-1].text
 
 
+@pytest.mark.parametrize("mode", ["detect", "holdback"])
+@pytest.mark.parametrize(
+    ("chunks", "text", "placeholder"),
+    [
+        (
+            ["hello world alice@example.co", "m done"],
+            "hello world alice@example.com done",
+            "<<OUTPUT_EMAIL_1>>",
+        ),
+        (
+            ["host 192.0.2.1", "2 done"],
+            "host 192.0.2.12 done",
+            "<<OUTPUT_IP_ADDRESS_1>>",
+        ),
+        (
+            ["born 01/02/19", "90 done"],
+            "born 01/02/1990 done",
+            "<<OUTPUT_DATE_OF_BIRTH_1>>",
+        ),
+        (
+            ["My name is Jane Do", "e."],
+            "My name is Jane Doe.",
+            "<<OUTPUT_NAME_1>>",
+        ),
+    ],
+)
+def test_valid_prefix_chunk_split_keeps_first_placeholder(
+    mode: str, chunks: list[str], text: str, placeholder: str
+) -> None:
+    pipeline = GuardrailsPipeline(redact_output=True)
+    expected = pipeline.post_process(text).final_text
+    events = list(pipeline.stream_output(chunks, mode=mode))
+    blob = _stream_blob(events)
+    assert placeholder in expected
+    assert events[-1].text == expected
+    assert "".join(event.chunk for event in events) == expected
+    assert placeholder.replace("_1>>", "_2>>") not in blob
+
+
 def test_ordinary_prose_detect_hold_stays_bounded() -> None:
     prose = "the quick brown fox jumps over the lazy dog. " * 12
     redactor = _stream_scan.StreamRedactor()

@@ -779,18 +779,10 @@ class StreamRedactor:
             secret_scan = secret_scan[:span_start] + placeholder + secret_scan[span_end:]
         release_start = (start - window_start) + shift
         release_end = release_start + len(secret_release)
-        # Number every span in pattern order, including the unreleased tail, so
-        # an IPv4 released before a later IPv6 still matches post_process.
         pii_spans: list[tuple[int, int, str, str]] = []
         for span_start, span_end, label, matched in _pii_spans(
             secret_scan, self.allow, self.deny, self.stage
         ):
-            existing = pii_values.get(matched)
-            if existing is None:
-                pii_counts[label] = pii_counts.get(label, 0) + 1
-                existing = f"<<OUTPUT_{label}_{pii_counts[label]}>>"
-                pii_values[matched] = existing
-            placeholder = existing
             if span_start >= release_start and span_end <= release_end:
                 pii_spans.append(
                     (span_start - release_start, span_end - release_start, label, matched)
