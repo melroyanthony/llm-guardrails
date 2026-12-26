@@ -156,9 +156,9 @@ Branch from `main`. A name like `feat/issue-N-short-name` or
 `fix/issue-N-short-name` is enough.
 
 The title is the commit subject. Use the sections in
-[`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md): what
-and why (`Closes #N`), what you ran, how to revert, and any breaking change.
-Run `just ci` before you ask for review.
+[`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md): what,
+why, why now, state changes, and testing. Write those sections in ASD-STE100
+Simplified Technical English. Run `just ci` before you ask for review.
 
 A maintainer squash-merges. The squash commit on `main` is the pull request
 title. Do not force-push `main`.

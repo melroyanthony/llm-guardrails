@@ -1,17 +1,16 @@
-## What and why
+## What
 
 Closes #
 
-## Evidence
+## Why
 
-- Before:
-- After:
+## Why now
+
+## State changes
+
+State changes: none — <reason>
+
+## Testing
+
+- Suites run:
 - Not verified:
-
-## Merge danger
-
-- Door: two-way
-- Blast radius:
-- Rollback:
-
-## Breaking changes, migrations, config

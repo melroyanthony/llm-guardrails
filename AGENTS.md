@@ -25,8 +25,8 @@ Do not rename the import `llm_guardrails`. The PyPI distribution name is
 6. **Security.** No secrets in code or logs. Validate inputs at boundaries.
 7. **Own the loop.** A coordinating session is done when the pull request is merged, the work is abandoned, or the human takes it back.
 8. **Commit subject.** `<emoji> <type>(<scope>): <lower-case imperative>`. Under 72 characters. No trailing period. The body says why. No `Co-authored-by` or `Generated with` trailer. Commit a meaningful unit when it is green.
-9. **Pull request.** The title uses that subject. One label: `feature`, `bug`, `refactor`, `upgrade`, `docs`, `internal`, `breaking`, or `security`. Link `Closes #N`. Include evidence and whether the change is reversible. Add a diagram when the architecture or the data flow changes.
-10. **Merge.** When the human asks, use `gh pr merge <number> --squash --delete-branch`. The commit on `main` is the pull request title plus ` (#N)`. GitHub still allows merge commits and rebase, and it does not delete the head branch on its own.
+9. **Pull request.** The title uses that subject. One label: `feature`, `bug`, `refactor`, `upgrade`, `docs`, `internal`, `breaking`, or `security`. Link `Closes #N` when an issue exists. Write the body in ASD-STE100 Simplified Technical English. Use `## What`, `## Why`, `## Why now`, `## State changes`, and `## Testing`. Add a before/after Mermaid diagram when the change alters state, data or control flow, or a module or API boundary. Skip that diagram on docs, dependency bumps, and tiny fixes. The body shape is in `.claude/skills/git-workflow/SKILL.md`.
+10. **Merge.** Required CI is green. The independent reviewer has confirmed the current full head SHA, or the lead has waived a hold on that SHA. A new push needs a new confirmation. When the human asks, use `gh pr merge <number> --squash --delete-branch`. The commit on `main` is the pull request title plus ` (#N)`. GitHub still allows merge commits and rebase, and it does not delete the head branch on its own.
 11. **Ask first** before merging, deleting, force-pushing, changing production config, or sending a message as someone else. Do not force-push a shared branch or skip hooks unless the human says so.
 12. **Hand off** symptoms, a repro, constraints, and done. Label a root-cause guess as a hypothesis. Do not start the next pipeline stage without the judge or the human. Prefer the simplest change that meets the requirement.
 
@@ -48,24 +48,28 @@ When an intent matches a skill under `.claude/skills/`, read that skill before a
 
 ## Delivery process
 
-**Roles.** Melroy (owner) sets direction and makes the owner-only calls: credentials, repo settings, licensing, and anything public, costly, or irreversible. Engineering Lead owns scope, priorities, merge order, and tie-breaks, and does not write code. Shipwright executes: specs, issues, cloud agents, the Copilot loop, squash-merge, releases, and dependency upkeep. SWE is the independent reviewer and CI diagnostician. Its findings go to the channel in Second-reviewer gate, not GitHub, unless the owner says otherwise.
+**Roles.** Melroy (owner) sets direction and makes the owner-only calls: credentials, repo settings, licensing, and anything public, costly, or irreversible. Engineering Lead owns scope, priorities, merge order, and tie-breaks, and does not write code. Shipwright executes: specs, issues, cloud agents, squash-merge, releases, and dependency upkeep. SWE is the independent reviewer (`staff-pr-review`) and CI diagnostician. Its findings go to the channel in Review, not GitHub, unless the owner says otherwise.
 
 **PR flow.**
 
-1. Open the PR and run the Copilot review loop until CI is green and Copilot's review of the head commit is clean, with zero unresolved threads.
-2. When the Second-reviewer gate applies, post the PR link and head SHA, plus the major-bump commit SHAs with package and from/to versions, and hold the merge until that reviewer confirms that exact SHA. A new head needs a fresh confirmation. A hold blocks the merge until it is fixed or the project lead waives it.
-3. Squash-merge with the title `<emoji> type(scope): subject (#N)`, delete the branch, and let the release workflow cut the version.
-4. Escalate to Engineering Lead after 5 Copilot rounds or a disagreement. Only owner-only items go to the owner.
+1. Open the PR. Self-review the diff. Fold those fixes into one push.
+2. SWE reviews that head with `staff-pr-review`. Post the PR link and the full head SHA in the Review channel. That request is not confirmation. Confirmation quotes the full 40-character head SHA and explicitly confirms it. A new push needs a new confirmation. A hold blocks the merge until it is fixed or the lead waives that SHA.
+3. Squash-merge with the title `<emoji> type(scope): subject (#N)`, delete the branch, and let the release workflow cut the version. Merge only when the human asks.
+4. Escalate to Engineering Lead after 3 review rounds without confirmation, or on a disagreement. Only owner-only items go to the owner.
 
 **Dependencies.** Keep libraries and the Rust toolchain at the latest stable for the current month. Use one PR per ecosystem. Dependabot runs weekly and grouped. Python is pinned to 3.14 until EL/Melroy revisit at 3.15.1+; deps sweeps must not bump `requires-python`, `.python-version`, `python-version` for `astral-sh/setup-uv`, or Ruff `target-version` past 3.14. CI also runs 3.11.
 
-## Second-reviewer gate
+## Review
 
-- Reviewer: SWE (independent reviewer bot)
+Agreed 2026-11-03 by Melroy and the Engineering Lead.
+
+- Independent reviewer: SWE (`staff-pr-review`)
+- GitHub login:
 - Channel: the melroyanthony/llm-guardrails group chat
-- Scope: file format, wire contract, auth or secrets, or a major dependency bump (conf default)
-- Project lead: Engineering Lead
+- Lead: Engineering Lead
 - Tie-breaker: Engineering Lead
+
+SWE reviews every pull request. Depth follows the diff. Auth or secrets, a file format, a wire contract, a migration, a release workflow or script, or a major dependency bump takes a full review. A lockfile-only or docs-only diff takes a quick pass. Every other diff takes a lighter pass.
 
 ## Commit messages
 
