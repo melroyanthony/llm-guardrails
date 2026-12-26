@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## [0.10.3](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.10.3) (2026-12-26)
+
+### Documentation
+
+* docs(harness): sync merge gate and pull request body
+
+### Bug Fixes
+
+* fix(pii): tighten card rule and retry overlapping stream spans
+
 ## [0.10.2](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.10.2) (2026-12-26)
 
 ### Bug Fixes
