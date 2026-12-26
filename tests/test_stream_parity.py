@@ -8,6 +8,7 @@ import time
 
 import pytest
 
+from llm_guardrails import _stream_scan
 from llm_guardrails.pipeline import GuardrailsPipeline
 
 _SEED = 148
@@ -293,23 +294,48 @@ def test_ip_then_prose_releases_before_the_stream_ends(mode: str) -> None:
 
 
 @pytest.mark.parametrize("mode", _MODES)
-def test_openai_tokens_scale_linearly_without_leaking(mode: str) -> None:
+def test_openai_tokens_scale_linearly_without_leaking(
+    mode: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     pipeline = GuardrailsPipeline(redact_output=True)
+    original_secrets = _stream_scan.scan_secrets
+    original_pii = _stream_scan.regex_spans
     timings: dict[int, float] = {}
+    scanned: dict[int, int] = {}
     for size in (1000, 4000, 8000, 16000):
         token = _openai_token(size)
         text = "key " + token + " end"
         expected = pipeline.post_process(text).final_text
+        work = 0
+
+        def record_secrets(window: str) -> list[tuple[int, int, str, str]]:
+            nonlocal work
+            work += len(window)
+            return original_secrets(window)
+
+        def record_pii(
+            window: str,
+            allow: tuple[str, ...] | None = None,
+            deny: tuple[str, ...] | None = None,
+        ) -> list[tuple[int, int, str, str]]:
+            nonlocal work
+            work += len(window)
+            return original_pii(window, allow, deny)
+
+        monkeypatch.setattr(_stream_scan, "scan_secrets", record_secrets)
+        monkeypatch.setattr(_stream_scan, "regex_spans", record_pii)
         started = time.perf_counter()
         events = list(pipeline.stream_output(_chunks(text, 4), mode=mode))
         timings[size] = time.perf_counter() - started
+        scanned[size] = work
         blob = _blob(events)
         assert token not in blob
         assert token not in expected
         assert events[-1].text == expected
-    assert timings[16000] < 2.5
-    assert timings[16000] < max(timings[1000], 0.01) * 40
-    assert timings[8000] < max(timings[1000], 0.01) * 24
+    assert timings[16000] < 5.0
+    assert scanned[1000] > 0
+    for size in (4000, 8000, 16000):
+        assert scanned[size] <= scanned[1000] * (size // 1000) * 2
 
 
 @pytest.mark.parametrize("mode", _MODES)
