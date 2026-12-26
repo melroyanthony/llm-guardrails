@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## [0.10.2](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.10.2) (2026-12-26)
+
+### Bug Fixes
+
+* fix(pii): redact credit cards preceded by another number
+* fix(release): retry PyPI JSON 404s in release_sbom
+* fix(streaming): hold trailing-label PII and reuse stream placeholders
+
+### Security
+
+* **`GHSA-2v58-cjrr-ch59` (PR `#190`):** fixes credit card PII redaction when a card number is preceded by another number on the same line (fixes `<= 0.10.1`).
+* **`GHSA-5jqw-mwrx-xw2j` (`#148`, PR `#192`):** holds completed bare SSNs, dates, and capitalised name pairs across a 32-character trailing-label window in `stream_output` (including default `mode="detect"`) and reuses placeholders for repeated values (fixes `>= 0.8.0, <= 0.10.1`).
+
 ## [0.10.1](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.10.1) (2026-12-25)
 
 ### Bug Fixes
