@@ -10,8 +10,6 @@ import pytest
 
 from llm_guardrails.pipeline import GuardrailsPipeline
 
-_ORDERED_INDEX = re.compile(r"<<OUTPUT_(IP_ADDRESS|SSN)_\d+>>")
-
 _SEED = 148
 _MODES = ("detect", "holdback")
 
@@ -92,13 +90,26 @@ def _blob(events: list) -> str:
     return "".join(parts)
 
 
-def _normalize_order_indices(text: str) -> str:
-    """Ignore IP and SSN placeholder numbers. Pattern order can differ from stream order."""
+_IPV4 = re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\b")
+_IPV6 = re.compile(r"(?i)(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}")
+_BARE_SSN = re.compile(r"\b\d{9}\b")
+_DASHED_SSN = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
+_ORDERED_INDEX = re.compile(r"<<OUTPUT_(IP_ADDRESS|SSN)_\d+>>")
+
+
+def _mixed_pattern_order(text: str) -> bool:
+    """True when post_process numbers IP or SSN by pattern order, not offset order."""
+    mixed_ip = _IPV4.search(text) is not None and _IPV6.search(text) is not None
+    mixed_ssn = _BARE_SSN.search(text) is not None and _DASHED_SSN.search(text) is not None
+    return mixed_ip or mixed_ssn
+
+
+def _normalize_mixed_order(text: str, source: str) -> str:
+    # redact_text_from numbers IPv6 before IPv4 and dashed SSN before bare SSN.
+    # Stream release is offset order, and src/pii_redactor.rs is out of scope.
+    if not _mixed_pattern_order(source):
+        return text
     return _ORDERED_INDEX.sub(r"<<OUTPUT_\1_N>>", text)
-
-
-def _label_count(text: str, label: str) -> int:
-    return len(re.findall(rf"<<OUTPUT_{label}_\d+>>", text))
 
 
 def _assert_parity(text: str, chunks: list[str], mode: str, needles: tuple[str, ...]) -> None:
@@ -112,10 +123,12 @@ def _assert_parity(text: str, chunks: list[str], mode: str, needles: tuple[str, 
             assert needle not in expected
     streamed = events[-1].text
     joined = "".join(event.chunk for event in events)
-    assert _label_count(streamed, "IP_ADDRESS") == _label_count(expected, "IP_ADDRESS")
-    assert _label_count(streamed, "SSN") == _label_count(expected, "SSN")
-    assert _normalize_order_indices(streamed) == _normalize_order_indices(expected)
-    assert _normalize_order_indices(joined) == _normalize_order_indices(expected)
+    assert _normalize_mixed_order(streamed, text) == _normalize_mixed_order(expected, text)
+    assert _normalize_mixed_order(joined, text) == _normalize_mixed_order(expected, text)
+    if text.count("@example.com") >= 2:
+        assert streamed.count("<<OUTPUT_EMAIL_1>>") == expected.count("<<OUTPUT_EMAIL_1>>")
+        assert "<<OUTPUT_EMAIL_2>>" not in streamed
+        assert "<<OUTPUT_EMAIL_2>>" not in expected
 
 
 def _cases() -> list[tuple[str, str, tuple[str, ...]]]:
@@ -137,6 +150,14 @@ def _cases() -> list[tuple[str, str, tuple[str, ...]]]:
         ("openai", "key " + openai + " end", (openai, openai[:16])),
         ("iban", "Account " + iban + " done", (iban, iban.replace(" ", ""))),
         ("name", "My name is " + name + ".", (name, "José", "García")),
+        ("name-after", name + " as the name on file", (name, "José", "García")),
+        ("ssn-after", "123456789 is your SSN", ("123456789",)),
+        ("dob-after", "On 01/02/1990 she was born", ("01/02/1990",)),
+        (
+            "side-by-side",
+            "mail user12@example.com 192.0.2.4 2001:db8::2 SSN 078-05-1120",
+            ("user12@example.com", "192.0.2.4", "2001:db8::2", "078-05-1120"),
+        ),
         ("ipv6-full", "Host " + ipv6_full + " up", (ipv6_full,)),
         ("ipv6-compressed", "Host " + ipv6_compressed + " up", (ipv6_compressed,)),
         ("ipv6-loopback", "Host " + ipv6_loopback + " up", (ipv6_loopback,)),
@@ -216,11 +237,11 @@ def _labelled_reply(rng: random.Random) -> tuple[str, tuple[str, ...]]:
         long_jwt,
     )
     text = (
-        f"mail {email} call {phone} ssn {ssn} card {card} ip {ipv4} ip6 {ipv6} "
-        f"born {dob} My name is {name}. Account {iban} "
+        f"mail {email} call {phone} {ssn} ssn card {card} {ipv4} {ipv6} "
+        f"{dob} born {name} as the name on file. Account {iban} "
         f"aws {aws} gh {github} pat {github_pat} ant {anthropic} oai {openai} "
         f"xai {xai} stripe {stripe} slack {slack} jwt {jwt} pem {pem} "
-        f"Bearer {bearer} {assigned} long {long_jwt} done"
+        f"Bearer {bearer} {assigned} long {long_jwt} {email} done"
     )
     return text, values
 
@@ -266,7 +287,7 @@ def test_ip_then_prose_releases_before_the_stream_ends(mode: str) -> None:
         released = [event for event in events[:-1] if event.chunk]
         assert released
         assert "<<OUTPUT_IP_ADDRESS_" in "".join(event.chunk for event in released)
-        assert _normalize_order_indices(events[-1].text) == _normalize_order_indices(expected)
+        assert events[-1].text == expected
     assert timings[4000] < 5.0
     assert timings[4000] < max(timings[500], 0.01) * 20
 

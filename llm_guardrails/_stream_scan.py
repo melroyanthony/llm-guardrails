@@ -152,9 +152,13 @@ def window_validation(memory: StreamMemory, rules: ValidationRules | None) -> Va
     return ValidationResult(is_valid=valid, issues=issues, hedging_score=score)
 
 
-# Lookbehind covers NAME and DATE_OF_BIRTH context. Right context is 24 chars.
+# Lookbehind covers NAME and DATE_OF_BIRTH context. Right context is 32 chars
+# so a trailing SSN, DOB, or name label can still attach.
 _REDACT_LOOKBEHIND = 80
-_REDACT_RIGHT_CONTEXT = 24
+_REDACT_RIGHT_CONTEXT = 32
+_TRAILING_SCAN = 80
+_BARE_SSN = re.compile(r"\b\d{9}\b")
+_DATE_VALUE = re.compile(r"\b\d{1,2}[/\-]\d{1,2}[/\-]\d{2,4}\b")
 MAX_PRIVATE_KEY_HOLD = 65_536
 
 # A suffix that can still grow into a match, or still change a word boundary.
@@ -308,6 +312,76 @@ def _apply_spans(
     return redacted
 
 
+def _apply_pii_spans(
+    text: str,
+    spans: list[tuple[int, int, str, str]],
+    counts: dict[str, int],
+    values: dict[str, str],
+) -> str:
+    """Replace PII spans, reusing the placeholder already given to the same value."""
+    numbered: list[tuple[int, int, str]] = []
+    for start, end, label, matched in spans:
+        placeholder = values.get(matched)
+        if placeholder is None:
+            counts[label] = counts.get(label, 0) + 1
+            placeholder = f"<<OUTPUT_{label}_{counts[label]}>>"
+            values[matched] = placeholder
+        numbered.append((start, end, placeholder))
+    redacted = text
+    for start, end, placeholder in sorted(numbered, key=lambda item: item[0], reverse=True):
+        redacted = redacted[:start] + placeholder + redacted[end:]
+    return redacted
+
+
+def _name_pair_end(text: str, start: int) -> int | None:
+    """Return the end of a ``Lu Ll+ Lu Ll+`` pair starting at ``start``."""
+    if start > 0 and (text[start - 1].isalnum() or text[start - 1] == "_"):
+        return None
+    if start >= len(text) or not text[start].isupper():
+        return None
+    index = start + 1
+    if index >= len(text) or not text[index].islower():
+        return None
+    while index < len(text) and text[index].islower():
+        index += 1
+    space = index
+    while index < len(text) and text[index].isspace():
+        index += 1
+    if index == space or index >= len(text) or not text[index].isupper():
+        return None
+    index += 1
+    if index >= len(text) or not text[index].islower():
+        return None
+    while index < len(text) and text[index].islower():
+        index += 1
+    if index < len(text) and (text[index].isalnum() or text[index] == "_"):
+        return None
+    return index
+
+
+def _trailing_label_hold(text: str) -> int | None:
+    """Hold a completed value while a trailing label can still attach."""
+    offset = max(0, len(text) - _TRAILING_SCAN)
+    window = text[offset:]
+    hold: int | None = None
+    for pattern in (_BARE_SSN, _DATE_VALUE):
+        for match in pattern.finditer(window):
+            if len(window) - match.end() < _REDACT_RIGHT_CONTEXT:
+                start = offset + match.start()
+                hold = start if hold is None else min(hold, start)
+    index = 0
+    while index < len(window):
+        end = _name_pair_end(window, index)
+        if end is None:
+            index += 1
+            continue
+        if len(window) - end < _REDACT_RIGHT_CONTEXT:
+            start = offset + index
+            hold = start if hold is None else min(hold, start)
+        index = end
+    return hold
+
+
 def _pii_spans(
     text: str,
     allow: tuple[str, ...] | None,
@@ -377,10 +451,13 @@ def unstable_redact_start(
         if any(not (end <= left or start >= right) for left, right, _lab, _txt in secrets):
             continue
         needs_right_context = (
-            label in {"NAME", "DATE_OF_BIRTH"} and len(text) - end < _REDACT_RIGHT_CONTEXT
+            label in {"NAME", "DATE_OF_BIRTH", "SSN"} and len(text) - end < _REDACT_RIGHT_CONTEXT
         )
         if end >= len(text) or end > hold or needs_right_context:
             hold = min(hold, start)
+    candidate = _trailing_label_hold(text)
+    if candidate is not None:
+        hold = min(hold, candidate)
     return hold
 
 
@@ -408,6 +485,7 @@ class StreamRedactor:
         self.swallow_buf = ""
         self.secret_counts: dict[str, int] = {}
         self.pii_counts: dict[str, int] = {}
+        self.pii_values: dict[str, str] = {}
 
     def feed(self, chunk: str, *, hold: int = 0) -> str:
         """Append ``chunk`` and return the newly releasable redacted text."""
@@ -453,6 +531,7 @@ class StreamRedactor:
             end,
             dict(self.secret_counts),
             dict(self.pii_counts),
+            dict(self.pii_values),
         )
         return self.emitted + pending
 
@@ -474,6 +553,9 @@ class StreamRedactor:
         name_start = _name_open_start(window)
         if name_start is not None and _NAME_CONTEXT.search(window[:name_start]):
             hold = min(hold, name_start)
+        candidate = _trailing_label_hold(window)
+        if candidate is not None:
+            hold = min(hold, candidate)
         for start, end, _label, _matched in scan_secrets(window):
             if end >= len(window):
                 hold = min(hold, start)
@@ -486,7 +568,9 @@ class StreamRedactor:
         cut = self.length if final else self._safe_cut(hold, chunk)
         if cut <= self.released:
             return ""
-        piece = self._redact_range(self.released, cut, self.secret_counts, self.pii_counts)
+        piece = self._redact_range(
+            self.released, cut, self.secret_counts, self.pii_counts, self.pii_values
+        )
         self.released = cut
         self.emitted += piece
         if self.released >= self.length:
@@ -503,7 +587,11 @@ class StreamRedactor:
         prefix = ""
         if self.released < self.private_from:
             prefix = self._redact_range(
-                self.released, self.private_from, self.secret_counts, self.pii_counts
+                self.released,
+                self.private_from,
+                self.secret_counts,
+                self.pii_counts,
+                self.pii_values,
             )
         self.secret_counts["PRIVATE_KEY"] = self.secret_counts.get("PRIVATE_KEY", 0) + 1
         placeholder = f"<<OUTPUT_PRIVATE_KEY_{self.secret_counts['PRIVATE_KEY']}>>"
@@ -646,6 +734,7 @@ class StreamRedactor:
         end: int,
         secret_counts: dict[str, int],
         pii_counts: dict[str, int],
+        pii_values: dict[str, str],
     ) -> str:
         if start >= end:
             return ""
@@ -690,10 +779,12 @@ class StreamRedactor:
             secret_scan = secret_scan[:span_start] + placeholder + secret_scan[span_end:]
         release_start = (start - window_start) + shift
         release_end = release_start + len(secret_release)
-        pii_spans: list[tuple[int, int, str]] = []
-        for span_start, span_end, label, _matched in _pii_spans(
+        pii_spans: list[tuple[int, int, str, str]] = []
+        for span_start, span_end, label, matched in _pii_spans(
             secret_scan, self.allow, self.deny, self.stage
         ):
             if span_start >= release_start and span_end <= release_end:
-                pii_spans.append((span_start - release_start, span_end - release_start, label))
-        return _apply_spans(secret_release, pii_spans, pii_counts)
+                pii_spans.append(
+                    (span_start - release_start, span_end - release_start, label, matched)
+                )
+        return _apply_pii_spans(secret_release, pii_spans, pii_counts, pii_values)

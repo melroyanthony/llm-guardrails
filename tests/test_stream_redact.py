@@ -373,3 +373,148 @@ def test_redact_output_false_keeps_detect_chunks() -> None:
     events = list(pipeline.stream_output(["SEC", "RET"]))
     assert [event.chunk for event in events] == ["SEC", "RET", ""]
     assert [event.text for event in events] == ["SEC", "SECRET", "SECRET"]
+
+
+_LABEL_AFTER_VALUE = (
+    ("123456789 is your SSN", "123456789"),
+    ("123456789 as the social security number", "123456789"),
+    ("On 01/02/1990 she was born", "01/02/1990"),
+    ("Jane Doe as the name on file", "Jane Doe"),
+    ("123456789 ssn", "123456789"),
+    ("123456789 (SSN)", "123456789"),
+    ("01/02/1990 (DOB)", "01/02/1990"),
+)
+
+
+def _chunks(text: str, size: int) -> list[str]:
+    return [text[index : index + size] for index in range(0, len(text), size)]
+
+
+def _stream_blob(events: list) -> str:
+    parts: list[str] = []
+    for event in events:
+        parts.append(event.chunk)
+        parts.append(event.text)
+        for result in event.results:
+            parts.append(result.text)
+    return "".join(parts)
+
+
+@pytest.mark.parametrize("mode", ["detect", "holdback"])
+@pytest.mark.parametrize("size", [1, 2, 3, 4, 5, 6, 7])
+@pytest.mark.parametrize(("text", "needle"), _LABEL_AFTER_VALUE)
+def test_label_after_value_matches_post_process(
+    mode: str, size: int, text: str, needle: str
+) -> None:
+    pipeline = GuardrailsPipeline(redact_output=True)
+    expected = pipeline.post_process(text).final_text
+    events = list(pipeline.stream_output(_chunks(text, size), mode=mode))
+    blob = _stream_blob(events)
+    assert needle not in expected
+    assert needle not in blob
+    assert events[-1].text == expected
+    assert "".join(event.chunk for event in events) == expected
+
+
+def test_audit_repro_four_char_chunks_redacts_trailing_ssn_label() -> None:
+    text = "Sure, 123456789 is your SSN on file, thanks."
+    pipeline = GuardrailsPipeline(redact_output=True)
+    expected = pipeline.post_process(text).final_text
+    events = list(pipeline.stream_output(_chunks(text, 4)))
+    blob = _stream_blob(events)
+    assert "123456789" not in expected
+    assert "123456789" not in blob
+    assert events[-1].text == expected
+    assert "".join(event.chunk for event in events) == expected
+
+
+@pytest.mark.parametrize("mode", ["detect", "holdback"])
+@pytest.mark.parametrize(
+    ("text", "needle", "placeholder"),
+    [
+        (
+            "mail alice@example.com then alice@example.com done",
+            "alice@example.com",
+            "<<OUTPUT_EMAIL_1>>",
+        ),
+        (
+            "host 192.0.2.1 then 192.0.2.1 up",
+            "192.0.2.1",
+            "<<OUTPUT_IP_ADDRESS_1>>",
+        ),
+        (
+            "SSN 078-05-1120 then 078-05-1120 done",
+            "078-05-1120",
+            "<<OUTPUT_SSN_1>>",
+        ),
+    ],
+)
+def test_repeated_values_reuse_post_process_placeholders(
+    mode: str, text: str, needle: str, placeholder: str
+) -> None:
+    pipeline = GuardrailsPipeline(redact_output=True)
+    expected = pipeline.post_process(text).final_text
+    events = list(pipeline.stream_output(_chunks(text, 3), mode=mode))
+    blob = _stream_blob(events)
+    assert needle not in blob
+    assert expected.count(placeholder) == 2
+    assert events[-1].text == expected
+    assert "<<OUTPUT_EMAIL_2>>" not in events[-1].text
+    assert "<<OUTPUT_IP_ADDRESS_2>>" not in events[-1].text
+    assert "<<OUTPUT_SSN_2>>" not in events[-1].text
+
+
+@pytest.mark.parametrize("mode", ["detect", "holdback"])
+@pytest.mark.parametrize(
+    ("chunks", "text", "placeholder"),
+    [
+        (
+            ["hello world alice@example.co", "m done"],
+            "hello world alice@example.com done",
+            "<<OUTPUT_EMAIL_1>>",
+        ),
+        (
+            ["host 192.0.2.1", "2 done"],
+            "host 192.0.2.12 done",
+            "<<OUTPUT_IP_ADDRESS_1>>",
+        ),
+        (
+            ["born 01/02/19", "90 done"],
+            "born 01/02/1990 done",
+            "<<OUTPUT_DATE_OF_BIRTH_1>>",
+        ),
+        (
+            ["My name is Jane Do", "e."],
+            "My name is Jane Doe.",
+            "<<OUTPUT_NAME_1>>",
+        ),
+    ],
+)
+def test_valid_prefix_chunk_split_keeps_first_placeholder(
+    mode: str, chunks: list[str], text: str, placeholder: str
+) -> None:
+    pipeline = GuardrailsPipeline(redact_output=True)
+    expected = pipeline.post_process(text).final_text
+    events = list(pipeline.stream_output(chunks, mode=mode))
+    blob = _stream_blob(events)
+    assert placeholder in expected
+    assert events[-1].text == expected
+    assert "".join(event.chunk for event in events) == expected
+    assert placeholder.replace("_1>>", "_2>>") not in blob
+
+
+def test_ordinary_prose_detect_hold_stays_bounded() -> None:
+    prose = "the quick brown fox jumps over the lazy dog. " * 12
+    redactor = _stream_scan.StreamRedactor()
+    held = 0
+    for index in range(0, len(prose), 4):
+        redactor.feed(prose[index : index + 4])
+        held = max(held, redactor.length - redactor.released)
+    holdback = _stream_scan.StreamRedactor()
+    held_holdback = 0
+    for index in range(0, len(prose), 4):
+        holdback.feed(prose[index : index + 4], hold=_stream_scan.STREAM_OVERLAP)
+        held_holdback = max(held_holdback, holdback.length - holdback.released)
+    assert held <= 46
+    assert held_holdback >= 200
+    assert held < held_holdback
