@@ -115,44 +115,135 @@ fn digits_of(value: &str) -> Vec<u8> {
         .collect()
 }
 
-fn next_digit_group(text: &str, start: usize) -> usize {
-    let bytes = text.as_bytes();
-    let mut index = start;
-    while index < bytes.len() && bytes[index].is_ascii_digit() {
-        index += 1;
-    }
-    while index < bytes.len() && (bytes[index] == b' ' || bytes[index] == b'-') {
-        index += 1;
-    }
-    if index < bytes.len() && bytes[index].is_ascii_digit() && index > start {
-        return index;
-    }
-    let step = text[start..]
-        .chars()
-        .next()
-        .map(char::len_utf8)
-        .unwrap_or(1);
-    (start + step).min(text.len())
+const CARD_SHAPES: [&[usize]; 7] = [
+    &[4, 4, 4, 4],
+    &[4, 6, 5],
+    &[4, 6, 4],
+    &[4, 4, 4, 4, 3],
+    &[4, 4, 4, 1],
+    &[8, 8],
+    &[6, 10],
+];
+
+fn prefix_number(digits: &str, width: usize) -> Option<u32> {
+    digits.get(..width)?.parse().ok()
 }
 
-fn credit_card_matches(text: &str, regex: &Regex) -> Vec<(usize, usize, String)> {
-    let mut matches = Vec::new();
-    let mut from = 0;
-    while from < text.len() {
-        let Some(found) = regex.find_at(text, from) else {
-            break;
+fn issuer_accepts(digits: &str) -> bool {
+    let two = prefix_number(digits, 2);
+    let three = prefix_number(digits, 3);
+    let four = prefix_number(digits, 4);
+    match digits.len() {
+        13 => digits.starts_with('4'),
+        14 => matches!(two, Some(36 | 38 | 39)) || matches!(three, Some(300..=305)),
+        15 => matches!(two, Some(34 | 37)),
+        16 => {
+            digits.starts_with('4')
+                || matches!(two, Some(51..=55))
+                || matches!(four, Some(2221..=2720))
+                || four == Some(6011)
+                || matches!(two, Some(50 | 56..=58 | 62 | 63 | 65 | 67))
+                || matches!(three, Some(644..=649))
+                || matches!(four, Some(3528..=3589))
+        }
+        19 => digits.starts_with('4') || four == Some(6011) || matches!(two, Some(62 | 65)),
+        _ => false,
+    }
+}
+
+fn is_word_char(ch: Option<char>) -> bool {
+    ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+}
+
+fn digit_groups(text: &str) -> Vec<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let mut groups = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index].is_ascii_digit() {
+            let start = index;
+            index += 1;
+            while index < bytes.len() && bytes[index].is_ascii_digit() {
+                index += 1;
+            }
+            groups.push((start, index));
+        } else {
+            index += 1;
+        }
+    }
+    groups
+}
+
+fn card_end(text: &str, groups: &[(usize, usize)]) -> Option<usize> {
+    let &(start, first_end) = groups.first()?;
+    if is_word_char(text[..start].chars().next_back()) {
+        return None;
+    }
+    let accepts = |digits: &str, end: usize| {
+        issuer_accepts(digits) && luhn_valid(digits) && !is_word_char(text[end..].chars().next())
+    };
+    if (13..=19).contains(&(first_end - start)) {
+        return accepts(&text[start..first_end], first_end).then_some(first_end);
+    }
+    for shape in CARD_SHAPES {
+        let Some(parts) = groups.get(..shape.len()) else {
+            continue;
         };
-        if luhn_valid(found.as_str()) {
-            matches.push((found.start(), found.end(), found.as_str().to_string()));
-            from = found.end();
+        if parts
+            .iter()
+            .zip(shape.iter())
+            .any(|(&(group_start, group_end), width)| group_end - group_start != *width)
+        {
             continue;
         }
-        let next = next_digit_group(text, found.start());
-        from = if next > found.start() {
-            next
+        let separator = &text[parts[0].1..parts[1].0];
+        let spaces = separator.bytes().all(|byte| byte == b' ');
+        let dashes = separator.bytes().all(|byte| byte == b'-');
+        if separator.is_empty() || !(spaces || dashes) {
+            continue;
+        }
+        if parts
+            .windows(2)
+            .any(|pair| &text[pair[0].1..pair[1].0] != separator)
+        {
+            continue;
+        }
+        if separator.starts_with(' ') {
+            let before = text.as_bytes().get(..start).unwrap_or(&[]);
+            if before.len() >= 2
+                && before[before.len() - 1] == b'-'
+                && before[before.len() - 2].is_ascii_digit()
+            {
+                continue;
+            }
+        }
+        let digits: String = parts
+            .iter()
+            .map(|&(group_start, group_end)| &text[group_start..group_end])
+            .collect();
+        let end = parts[parts.len() - 1].1;
+        if accepts(&digits, end) {
+            return Some(end);
+        }
+    }
+    None
+}
+
+fn credit_card_matches(text: &str) -> Vec<(usize, usize, String)> {
+    let groups = digit_groups(text);
+    let mut matches = Vec::new();
+    let mut index = 0;
+    while index < groups.len() {
+        if let Some(end) = card_end(text, &groups[index..]) {
+            let start = groups[index].0;
+            matches.push((start, end, text[start..end].to_string()));
+            index += 1;
+            while index < groups.len() && groups[index].0 < end {
+                index += 1;
+            }
         } else {
-            found.end().max(found.start() + 1)
-        };
+            index += 1;
+        }
     }
     matches
 }
@@ -330,7 +421,7 @@ pub fn regex_spans(
             continue;
         }
         if pattern.label == "CREDIT_CARD" {
-            for (start, end, matched) in credit_card_matches(text, &pattern.regex) {
+            for (start, end, matched) in credit_card_matches(text) {
                 if spans_overlap(start, end, &spans) {
                     continue;
                 }
@@ -338,15 +429,25 @@ pub fn regex_spans(
             }
             continue;
         }
-        for found in pattern.regex.find_iter(text) {
+        let mut from = 0;
+        while let Some(found) = pattern.regex.find_at(text, from) {
             let matched = found.as_str();
             if matched.starts_with("<<") && matched.ends_with(">>") {
+                from = found.end();
                 continue;
             }
             if spans_overlap(found.start(), found.end(), &spans) {
+                let taken = spans
+                    .iter()
+                    .filter(|span| found.start() < span.1 && span.0 < found.end())
+                    .map(|span| span.1)
+                    .max()
+                    .unwrap_or(found.end());
+                from = taken;
                 continue;
             }
             if !match_accepted(pattern.label, matched, text, found.start(), found.end()) {
+                from = found.end();
                 continue;
             }
             spans.push((
@@ -355,6 +456,7 @@ pub fn regex_spans(
                 pattern.label,
                 matched.to_string(),
             ));
+            from = found.end();
         }
     }
     spans
@@ -491,7 +593,7 @@ pub fn redact_text_from(
         // Collect all matches in the current (already-modified) text.
         let current = result.clone();
         let matches: Vec<_> = if pattern.label == "CREDIT_CARD" {
-            credit_card_matches(&current, &pattern.regex)
+            credit_card_matches(&current)
         } else {
             pattern
                 .regex
