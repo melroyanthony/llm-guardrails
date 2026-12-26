@@ -10,6 +10,7 @@ Ferroguard is a library of heuristics. Use it as one check in your own system.
 - `guard_context` still sets `blocked` when any item is an injection. That flag does not change the pipeline default.
 - `guard_action` is deny-by-default. A string argument with no `arg_types` entry is denied. `"text"` skips host, path, shell, and SQL checks on that argument. It does not decide that the tool itself is safe to run.
 - PII coverage is eight labels. Phone coverage includes `+353` and `+44`. IBAN coverage is Irish only. Other country IBANs are not redacted.
+- Credit-card detection keeps issuer prefixes, a Luhn check, and one separator kind. Mixed separators (for example `4111 1111-1111 1111` or `4111 - 1111 - 1111 - 1111`), dot-separated cards, single-spaced digits, and 12-digit Maestro cards are left as written.
 - Output validation is not a full schema language. `hedging_score` counts hedging phrases. It is not a hallucination detector. `PostProcessResult.blocked` is true when an output guard stops the call.
 
 ## HTTP demo
