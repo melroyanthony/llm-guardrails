@@ -12,12 +12,15 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.request
 import zipfile
 from datetime import datetime, timezone
@@ -26,6 +29,11 @@ from pathlib import Path
 PROJECT = "ferroguard"
 SYFT_VERSION = "1.54.0"
 INDEX = "https://pypi.org/pypi/{project}/{version}/json"
+INDEX_FETCH_TIMEOUT = 60
+INDEX_FETCH_ATTEMPTS = 6
+# Five waits between six attempts: 2+4+8+16+32 = 62s, inside the CDN window.
+INDEX_FETCH_BACKOFF = (2, 4, 8, 16, 32)
+INDEX_RETRY_HTTP = frozenset({404, 429})
 TAG_VERSION = re.compile(r"^v(\d+\.\d+\.\d+)$")
 REQUIREMENT_NAME = re.compile(r"^([A-Za-z0-9_.-]+)")
 EXTRA_MARKER = re.compile(r"""extra\s*==\s*['"]([^'"]+)['"]""")
@@ -308,6 +316,35 @@ def _download(url: str, path: Path) -> None:
         path.write_bytes(response.read())
 
 
+def _index_http_retryable(code: int) -> bool:
+    return code in INDEX_RETRY_HTTP or code >= 500
+
+
+def fetch_pypi_index(url: str, *, opener=None, sleep=None) -> dict:
+    """Fetch the PyPI JSON index, retrying CDN lag and other transient errors.
+
+    A just-published version can 404 on the JSON endpoint for a short time.
+    ``opener`` and ``sleep`` are injectable so the self-test stays offline
+    and instantaneous.
+    """
+    open_url = urllib.request.urlopen if opener is None else opener
+    pause = time.sleep if sleep is None else sleep
+    for attempt in range(INDEX_FETCH_ATTEMPTS):
+        try:
+            with open_url(url, timeout=INDEX_FETCH_TIMEOUT) as response:  # noqa: S310
+                return json.load(response)
+        except urllib.error.HTTPError as exc:
+            retryable = _index_http_retryable(exc.code)
+            exc.close()
+            if not retryable or attempt + 1 == INDEX_FETCH_ATTEMPTS:
+                raise
+        except urllib.error.URLError:
+            if attempt + 1 == INDEX_FETCH_ATTEMPTS:
+                raise
+        pause(INDEX_FETCH_BACKOFF[attempt])
+    raise RuntimeError("PyPI index fetch exhausted retries")
+
+
 def _catalog(unpacked: Path, version: str, syft: str) -> dict:
     argv = syft_argv(unpacked, version)
     argv[0] = syft
@@ -320,8 +357,7 @@ def _catalog(unpacked: Path, version: str, syft: str) -> dict:
 def generate_release_sbom(version: str, dest: Path, syft: str = "syft") -> dict:
     """Download the published files, verify their hashes, and catalog the wheels."""
     index_url = INDEX.format(project=PROJECT, version=version)
-    with urllib.request.urlopen(index_url, timeout=60) as response:  # noqa: S310
-        index = json.load(response)
+    index = fetch_pypi_index(index_url)
     files = published_files(index, version)
     dest.mkdir(parents=True, exist_ok=True)
     identities = []
@@ -396,7 +432,88 @@ def self_test() -> None:
         raise SystemExit("a catalogued SBOM was treated as empty")
     if "dir:dist" in " ".join(syft_argv(Path("wheel"), "0.3.1")):
         raise SystemExit("syft target is the wheel directory")
+    _self_test_index_fetch()
     print("release_sbom.py self-test ok")
+
+
+def _http_error(code: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError(
+        INDEX.format(project=PROJECT, version="0.0.0"),
+        code,
+        "error",
+        {},
+        io.BytesIO(),
+    )
+
+
+class _JsonResponse:
+    def __init__(self, payload: dict) -> None:
+        self._raw = json.dumps(payload).encode()
+
+    def read(self, *_args: object) -> bytes:
+        return self._raw
+
+    def __enter__(self) -> _JsonResponse:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+
+class _ScriptedOpener:
+    def __init__(self, outcomes: list) -> None:
+        self.outcomes = list(outcomes)
+        self.calls = 0
+
+    def __call__(self, url: str, timeout: int = INDEX_FETCH_TIMEOUT) -> _JsonResponse:
+        del url, timeout
+        self.calls += 1
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+
+def _self_test_index_fetch() -> None:
+    """Retry a transient PyPI JSON miss; fail fast on a non-retryable 4xx."""
+    url = INDEX.format(project=PROJECT, version="0.0.0")
+    payload = {"info": {"version": "0.0.0"}, "urls": []}
+
+    slept: list[float] = []
+    opener = _ScriptedOpener([_http_error(404), _JsonResponse(payload)])
+    fetched = fetch_pypi_index(url, opener=opener, sleep=slept.append)
+    if fetched != payload or opener.calls != 2 or slept != [INDEX_FETCH_BACKOFF[0]]:
+        raise SystemExit("a 404 then 200 did not succeed after one retry")
+
+    slept = []
+    opener = _ScriptedOpener([_http_error(404) for _ in range(INDEX_FETCH_ATTEMPTS)])
+    try:
+        fetch_pypi_index(url, opener=opener, sleep=slept.append)
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            raise SystemExit(f"persistent 404 raised HTTP {exc.code}") from exc
+    else:
+        raise SystemExit("persistent 404 did not raise")
+    if opener.calls != INDEX_FETCH_ATTEMPTS or slept != list(INDEX_FETCH_BACKOFF):
+        raise SystemExit("persistent 404 did not stop after the bounded attempts")
+
+    slept = []
+    opener = _ScriptedOpener([_http_error(403)])
+    try:
+        fetch_pypi_index(url, opener=opener, sleep=slept.append)
+    except urllib.error.HTTPError as exc:
+        if exc.code != 403:
+            raise SystemExit(f"403 raised HTTP {exc.code}") from exc
+    else:
+        raise SystemExit("403 did not fail")
+    if opener.calls != 1 or slept:
+        raise SystemExit("403 was retried or slept")
+
+    slept = []
+    opener = _ScriptedOpener([urllib.error.URLError("temporary failure"), _JsonResponse(payload)])
+    fetched = fetch_pypi_index(url, opener=opener, sleep=slept.append)
+    if fetched != payload or opener.calls != 2 or slept != [INDEX_FETCH_BACKOFF[0]]:
+        raise SystemExit("a URLError then 200 did not succeed after one retry")
 
 
 def _gh_json(argv: list[str]) -> dict:
