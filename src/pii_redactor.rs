@@ -115,6 +115,48 @@ fn digits_of(value: &str) -> Vec<u8> {
         .collect()
 }
 
+fn next_digit_group(text: &str, start: usize) -> usize {
+    let bytes = text.as_bytes();
+    let mut index = start;
+    while index < bytes.len() && bytes[index].is_ascii_digit() {
+        index += 1;
+    }
+    while index < bytes.len() && (bytes[index] == b' ' || bytes[index] == b'-') {
+        index += 1;
+    }
+    if index < bytes.len() && bytes[index].is_ascii_digit() && index > start {
+        return index;
+    }
+    let step = text[start..]
+        .chars()
+        .next()
+        .map(char::len_utf8)
+        .unwrap_or(1);
+    (start + step).min(text.len())
+}
+
+fn credit_card_matches(text: &str, regex: &Regex) -> Vec<(usize, usize, String)> {
+    let mut matches = Vec::new();
+    let mut from = 0;
+    while from < text.len() {
+        let Some(found) = regex.find_at(text, from) else {
+            break;
+        };
+        if luhn_valid(found.as_str()) {
+            matches.push((found.start(), found.end(), found.as_str().to_string()));
+            from = found.end();
+            continue;
+        }
+        let next = next_digit_group(text, found.start());
+        from = if next > found.start() {
+            next
+        } else {
+            found.end().max(found.start() + 1)
+        };
+    }
+    matches
+}
+
 fn luhn_valid(value: &str) -> bool {
     let digits = digits_of(value);
     if !(13..=19).contains(&digits.len()) {
@@ -287,6 +329,15 @@ pub fn regex_spans(
         if !entity_enabled(pattern.label, &allow, &deny) {
             continue;
         }
+        if pattern.label == "CREDIT_CARD" {
+            for (start, end, matched) in credit_card_matches(text, &pattern.regex) {
+                if spans_overlap(start, end, &spans) {
+                    continue;
+                }
+                spans.push((start, end, pattern.label, matched));
+            }
+            continue;
+        }
         for found in pattern.regex.find_iter(text) {
             let matched = found.as_str();
             if matched.starts_with("<<") && matched.ends_with(">>") {
@@ -439,18 +490,22 @@ pub fn redact_text_from(
         }
         // Collect all matches in the current (already-modified) text.
         let current = result.clone();
-        let matches: Vec<_> = pattern
-            .regex
-            .find_iter(&current)
-            .filter(|found| {
-                let matched = found.as_str();
-                if matched.starts_with("<<") && matched.ends_with(">>") {
-                    return false;
-                }
-                match_accepted(pattern.label, matched, &current, found.start(), found.end())
-            })
-            .map(|found| (found.start(), found.end(), found.as_str().to_string()))
-            .collect();
+        let matches: Vec<_> = if pattern.label == "CREDIT_CARD" {
+            credit_card_matches(&current, &pattern.regex)
+        } else {
+            pattern
+                .regex
+                .find_iter(&current)
+                .filter(|found| {
+                    let matched = found.as_str();
+                    if matched.starts_with("<<") && matched.ends_with(">>") {
+                        return false;
+                    }
+                    match_accepted(pattern.label, matched, &current, found.start(), found.end())
+                })
+                .map(|found| (found.start(), found.end(), found.as_str().to_string()))
+                .collect()
+        };
 
         // Reuse a placeholder when the same value is already mapped.
         let mut replacements: Vec<(usize, usize, String, String)> = Vec::new();
@@ -1629,6 +1684,16 @@ mod tests {
         let (redacted, mapping) = redact("Hello, world!");
         assert_eq!(redacted, "Hello, world!");
         assert!(mapping.is_empty());
+    }
+
+    #[test]
+    fn test_credit_card_retries_after_a_leading_number() {
+        let card = ["4111", "1111", "1111", "1111"].join(" ");
+        let text = format!("order 12345 {card}");
+        let (redacted, mapping) = redact(&text);
+        assert!(!redacted.contains(&card));
+        assert!(mapping.values().any(|value| value == &card));
+        assert!(redacted.contains("12345"));
     }
 
     #[test]
