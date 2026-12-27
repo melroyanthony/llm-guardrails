@@ -391,6 +391,25 @@ def test_multiword_subword_name_keeps_both_words_and_stops_at_punctuation():
     assert person_spans(text, labels, offsets) == [(0, 11, "Rajan Kumar")]
 
 
+@pytest.mark.parametrize(
+    ("text", "tokens"),
+    [
+        ("Jean-Luc", ["Jean", "-", "Luc"]),
+        ("O'Brien", ["O", "'", "Brien"]),
+    ],
+)
+def test_i_per_keeps_internal_hyphen_and_apostrophe(text: str, tokens: list[str]):
+    offsets = align_tokens(text, tokens)
+    labels = ["B-PER", "I-PER", "I-PER"]
+    assert person_spans(text, labels, offsets) == [(0, len(text), text)]
+
+
+def test_non_word_b_per_does_not_merge_a_following_o_word():
+    text = "(Rajan"
+    offsets = align_tokens(text, ["(", "Rajan"])
+    assert person_spans(text, ["B-PER", "O"], offsets) == []
+
+
 def test_non_per_subword_label_does_not_continue_a_person_span():
     text = "Rajan"
     offsets = align_tokens(text, ["Raja", "##n"])

@@ -436,7 +436,9 @@ def person_spans(
         same_word = (
             start is not None
             and end is not None
+            and end > start
             and token_start == end
+            and _word_char(text[end - 1])
             and _word_piece(text, token_start, token_end)
         )
         if same_word and label in {"B-PER", "I-PER", "O"}:
@@ -445,13 +447,7 @@ def person_spans(
         if label not in {"B-PER", "I-PER"}:
             close()
             continue
-        if (
-            label == "I-PER"
-            and start is not None
-            and end is not None
-            and token_start >= end
-            and _word_piece(text, token_start, token_end)
-        ):
+        if label == "I-PER" and start is not None and end is not None and token_start >= end:
             end = token_end
             continue
         close()
