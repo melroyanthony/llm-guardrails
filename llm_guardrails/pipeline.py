@@ -249,11 +249,14 @@ class GuardrailsPipeline:
         """Run input-side guards in registry order.
 
         Built-in PII redaction runs before injection detection when both
-        are enabled. A later guard can still block a clean injection score.
-        Pass ``pii_mapping`` from an earlier turn to keep placeholders
-        stable across a conversation.
+        are enabled. Injection scores the raw input, not the redacted
+        placeholders. ``sanitised_text`` stays redacted even when a later
+        guard blocks. A later guard can still block a clean injection
+        score. Pass ``pii_mapping`` from an earlier turn to keep
+        placeholders stable across a conversation.
         """
         context = self._context(pii_mapping)
+        context.raw_text = text
         sanitised, results, blocked = self._run(GuardStage.INPUT, text, context, restore=False)
         injection = empty_injection()
         for result in results:
