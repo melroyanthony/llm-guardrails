@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## [0.10.4](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.10.4) (2026-12-27)
+
+### Documentation
+
+* docs(harness): tighten AGENTS.md review and testing guardrails
+
+### Bug Fixes
+
+* fix(pii): aggregate WordPiece subwords in OnnxNameStage.person_spans
+
 ## [0.10.3](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.10.3) (2026-12-26)
 
 ### Documentation
