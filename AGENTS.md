@@ -43,6 +43,8 @@ When an intent matches a skill under `.claude/skills/`, read that skill before a
 - **Actions.** `guard_action` denies by default. A missing policy denies every call. `allow_tools=None` denies every tool unless `mcp_tools` lists that server and tool.
 - **Docs.** Keep `README.md`, `docs/`, and the Mermaid diagrams in sync with the code.
 - **Streams.** In streaming and completion tests, check `event.results[i].text` for raw secrets or PII. Checking only `event.chunk` or `event.text` is not enough.
+- **PII parity.** When changing PII or redaction rules, prove the fix through the public API (`post_process` and `stream_output`) with differential streaming-vs-`post_process` parity tests.
+- **Scale.** Assert scaling or perf regressions with deterministic work counters (scanned characters or scan calls), not single-sample wall-clock ratios on short baselines.
 - **Rebuild.** After a Rust or Python change, rebuild with `uv run --with maturin maturin develop`. Do not use `uv run maturin develop`. Then run the full `uv run pytest` suite. Do not run a hand-picked subset.
 - **Harness scripts.** When a change touches `scripts/` or `.github/workflows/`, run all five self-tests: `scripts/test_guardrails.py`, `scripts/release_subject.py --self-test`, `scripts/release_publish.py --self-test`, `scripts/release_recover.py --self-test`, and `scripts/release_sbom.py --self-test`.
 
@@ -69,7 +71,7 @@ Agreed 2026-11-03 by Melroy and the Engineering Lead.
 - Lead: Engineering Lead
 - Tie-breaker: Engineering Lead
 
-SWE reviews every pull request. Depth follows the diff. Auth or secrets, a file format, a wire contract, a migration, a release workflow or script, or a major dependency bump takes a full review. A lockfile-only or docs-only diff takes a quick pass. Every other diff takes a lighter pass.
+SWE reviews every pull request. Depth follows the diff. Auth or secrets, a file format, a wire contract, a migration, a release workflow or script, or a major dependency bump takes a full review. A lockfile-only or docs-only diff takes a quick pass. Every other diff takes a Quick pass.
 
 ## Commit messages
 
