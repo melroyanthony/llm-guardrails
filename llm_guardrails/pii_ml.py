@@ -393,12 +393,21 @@ def word_bounded(text: str, start: int, end: int) -> bool:
     return not (end < len(text) and _word_char(text[end]))
 
 
+def _word_piece(text: str, start: int, end: int) -> bool:
+    return start < end and all(_word_char(char) for char in text[start:end])
+
+
 def person_spans(
     text: str,
     labels: list[str],
     offsets: list[tuple[int, int] | None],
 ) -> list[tuple[int, int, str]]:
-    """Build ``PER`` spans. ``ORG``, ``LOC``, and ``MISC`` are ignored."""
+    """Build ``PER`` spans. ``ORG``, ``LOC``, and ``MISC`` are ignored.
+
+    A WordPiece continuation that still sits inside the same word stays in
+    the active ``PER`` span when the model tags it ``B-PER``, ``I-PER``, or
+    ``O``. A non-``PER`` entity label does not continue that span.
+    """
     spans: list[tuple[int, int, str]] = []
     start: int | None = None
     end: int | None = None
@@ -420,10 +429,24 @@ def person_spans(
         end = None
 
     for label, offset in zip(labels, offsets, strict=True):
-        if offset is None or label not in {"B-PER", "I-PER"}:
+        if offset is None:
             close()
             continue
         token_start, token_end = offset
+        same_word = (
+            start is not None
+            and end is not None
+            and end > start
+            and token_start == end
+            and _word_char(text[end - 1])
+            and _word_piece(text, token_start, token_end)
+        )
+        if same_word and label in {"B-PER", "I-PER", "O"}:
+            end = token_end
+            continue
+        if label not in {"B-PER", "I-PER"}:
+            close()
+            continue
         if label == "I-PER" and start is not None and end is not None and token_start >= end:
             end = token_end
             continue

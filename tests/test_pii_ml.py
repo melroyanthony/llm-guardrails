@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import builtins
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,7 @@ from llm_guardrails.pii_ml import (
     word_bounded,
 )
 from llm_guardrails.pii_redactor import PIIRedactor, regex_spans
+from llm_guardrails.pipeline import GuardrailsPipeline
 
 ROOT = Path(__file__).resolve().parents[1]
 NER_CASES = ROOT / "evals" / "v1" / "pii_ner.jsonl"
@@ -301,7 +303,10 @@ def test_mid_word_fragments_are_rejected():
     assert not word_bounded(text, offsets[6][0], offsets[6][1])
     labels = ["O", "O", "O", "B-PER", "O", "O", "B-PER", "B-PER"]
     spans = person_spans(text, labels, offsets)
-    assert spans == [(text.index("Jane"), text.index("Jane") + 4, "Jane")]
+    assert spans == [
+        (text.index("Jane"), text.index("Jane") + 4, "Jane"),
+        (text.index("Doe"), text.index("Doe") + 3, "Doe"),
+    ]
     merged = person_spans(
         text,
         ["O", "O", "O", "B-PER", "O", "O", "B-PER", "I-PER"],
@@ -349,6 +354,143 @@ def test_continuation_tokens_do_not_jump_a_gap():
     assert offsets[0] == (0, 4)
     assert offsets[1] is None
     assert person_spans(text, ["B-PER", "I-PER"], offsets) == [(0, 4, "Jane")]
+
+
+def test_wordpiece_b_per_continuation_aggregates_rajan():
+    text = "Rajan"
+    offsets = align_tokens(text, ["Raja", "##n"])
+    assert person_spans(text, ["B-PER", "B-PER"], offsets) == [(0, 5, "Rajan")]
+
+
+def test_wordpiece_o_continuation_aggregates_rajan():
+    text = "Rajan"
+    offsets = align_tokens(text, ["Raja", "##n"])
+    assert person_spans(text, ["B-PER", "O"], offsets) == [(0, 5, "Rajan")]
+
+
+def test_wordpiece_i_per_continuation_aggregates_rajan():
+    text = "Rajan"
+    offsets = align_tokens(text, ["Raja", "##n"])
+    assert person_spans(text, ["B-PER", "I-PER"], offsets) == [(0, 5, "Rajan")]
+
+
+@pytest.mark.parametrize("tail", [".", ",", "'s"])
+def test_wordpiece_name_does_not_absorb_trailing_punctuation(tail: str):
+    text = "Rajan" + tail
+    tokens = ["Raja", "##n", *list(tail)]
+    labels = ["B-PER", "B-PER", *(["O"] * len(tail))]
+    offsets = align_tokens(text, tokens)
+    assert person_spans(text, labels, offsets) == [(0, 5, "Rajan")]
+
+
+def test_multiword_subword_name_keeps_both_words_and_stops_at_punctuation():
+    text = "Rajan Kumar."
+    tokens = ["Raja", "##n", "Ku", "##mar", "."]
+    offsets = align_tokens(text, tokens)
+    labels = ["B-PER", "B-PER", "I-PER", "O", "O"]
+    assert person_spans(text, labels, offsets) == [(0, 11, "Rajan Kumar")]
+
+
+@pytest.mark.parametrize(
+    ("text", "tokens"),
+    [
+        ("Jean-Luc", ["Jean", "-", "Luc"]),
+        ("O'Brien", ["O", "'", "Brien"]),
+    ],
+)
+def test_i_per_keeps_internal_hyphen_and_apostrophe(text: str, tokens: list[str]):
+    offsets = align_tokens(text, tokens)
+    labels = ["B-PER", "I-PER", "I-PER"]
+    assert person_spans(text, labels, offsets) == [(0, len(text), text)]
+
+
+def test_non_word_b_per_does_not_merge_a_following_o_word():
+    text = "(Rajan"
+    offsets = align_tokens(text, ["(", "Rajan"])
+    assert person_spans(text, ["B-PER", "O"], offsets) == []
+
+
+def test_non_per_subword_label_does_not_continue_a_person_span():
+    text = "Rajan"
+    offsets = align_tokens(text, ["Raja", "##n"])
+    assert person_spans(text, ["B-PER", "B-ORG"], offsets) == []
+    assert person_spans(text, ["B-PER", "I-LOC"], offsets) == []
+
+
+def _subword_person_spans(text: str) -> list[tuple[int, int, str]]:
+    pieces = {
+        "Rajan": (["Raja", "##n"], ["B-PER", "B-PER"]),
+        "Kumar": (["Ku", "##mar"], ["I-PER", "O"]),
+    }
+    tokens: list[str] = []
+    labels: list[str] = []
+    for match in re.finditer(r"Rajan|Kumar|\w+|[^\w\s]|\s+", text):
+        word = match.group()
+        if word in pieces:
+            name_tokens, name_labels = pieces[word]
+            tokens.extend(name_tokens)
+            labels.extend(name_labels)
+            continue
+        if word.isspace():
+            continue
+        tokens.append(word)
+        labels.append("O")
+    return person_spans(text, labels, align_tokens(text, tokens))
+
+
+def _ml_pipeline(monkeypatch: pytest.MonkeyPatch) -> GuardrailsPipeline:
+    class _Stage:
+        model = "fake"
+
+        def score(self, text: str) -> float:
+            del text
+            return 0.0
+
+        def person_spans(self, text: str) -> list[tuple[int, int, str]]:
+            return _subword_person_spans(text)
+
+    monkeypatch.setattr("llm_guardrails.injection_ml.load_stage", lambda path: _Stage())
+    monkeypatch.setattr("llm_guardrails.pii_ml.load_stage", lambda path: _Stage())
+    monkeypatch.delenv("FERROGUARD_INJECTION_MODEL", raising=False)
+    monkeypatch.delenv(ENV_MODEL_PATH, raising=False)
+    return GuardrailsPipeline(
+        use_ml=True,
+        redact_output=True,
+        injection_model_path="deberta-dir",
+        pii_model_path="distilbert-dir",
+    )
+
+
+def _stream_blob(events: list) -> str:
+    parts: list[str] = []
+    for event in events:
+        parts.append(event.chunk)
+        parts.append(event.text)
+        for result in event.results:
+            parts.append(result.text)
+    return "".join(parts)
+
+
+def test_pipeline_redacts_subword_name_on_input(monkeypatch: pytest.MonkeyPatch):
+    pipeline = _ml_pipeline(monkeypatch)
+    result = pipeline.pre_process("Please call Rajan today.")
+    assert "Rajan" not in result.sanitised_text
+    assert "Rajan" in result.pii_mapping.values()
+
+
+@pytest.mark.parametrize("mode", ["detect", "holdback"])
+def test_pipeline_stream_matches_post_process_for_subword_name(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+):
+    pipeline = _ml_pipeline(monkeypatch)
+    text = "Please call Rajan today."
+    expected = pipeline.post_process(text).final_text
+    assert "Rajan" not in expected
+    events = list(pipeline.stream_output(list(text), mode=mode))
+    blob = _stream_blob(events)
+    assert "Rajan" not in blob
+    assert events[-1].text == expected
+    assert "".join(event.chunk for event in events) == expected
 
 
 def test_regex_replica_matches_the_rust_redactor():
