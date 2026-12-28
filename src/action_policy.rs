@@ -8,8 +8,12 @@ use regex::Regex;
 use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
 
-static DESTRUCTIVE_SQL: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)\b(?:drop|truncate|alter|grant|revoke|delete)\b").unwrap());
+static DESTRUCTIVE_SQL: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r"(?i)\b(?:drop|truncate|alter|grant|revoke|delete|insert|update|create|replace|merge|copy|call|exec|execute|do)\b",
+    )
+    .unwrap()
+});
 
 const POLICY_KEYS: &[&str] = &[
     "allow_tools",
@@ -619,11 +623,11 @@ fn check_url(text: &str, policy: &Value, reasons: &mut Vec<String>) {
         reasons.push("URL contains a control character".to_string());
         return;
     }
-    let visible: String = text
-        .chars()
-        .filter(|ch| !is_invisible_format(*ch))
-        .collect();
-    let normalized = normalize_url_text(&visible);
+    if text.chars().any(is_invisible_format) {
+        reasons.push("URL contains an invisible format character".to_string());
+        return;
+    }
+    let normalized = normalize_url_text(text);
     let lowered = normalized.to_ascii_lowercase();
     if !(lowered.starts_with("http://") || lowered.starts_with("https://")) {
         reasons.push("only http and https URLs are allowed".to_string());
@@ -1015,13 +1019,10 @@ fn check_command(text: &str, reasons: &mut Vec<String>) {
 
 fn command_name(text: &str) -> Option<String> {
     let token = text.split_whitespace().next()?;
-    let trimmed = token.trim_start_matches('\\');
-    let base = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
-    if base.is_empty() {
-        None
-    } else {
-        Some(base.to_string())
+    if token.starts_with('\\') || token.contains('/') || token.contains('\\') {
+        return None;
     }
+    Some(token.to_string())
 }
 
 struct SqlScan {
@@ -1607,6 +1608,11 @@ mod tests {
             "arguments": {"url": "http://local\u{00AD}host/"}
         });
         assert!(!evaluate_action(&soft.to_string(), fetch).0);
+        let hidden = serde_json::json!({
+            "tool": "fetch",
+            "arguments": {"url": "https://api.exam\u{00AD}ple.com/v1"}
+        });
+        assert!(!evaluate_action(&hidden.to_string(), fetch).0);
         let public = r#"{"tool":"fetch","arguments":{"url":"https://api.example.com/v1"}}"#;
         assert!(evaluate_action(public, fetch).0);
 
@@ -1628,6 +1634,8 @@ mod tests {
             "cat /etc/passwd",
             "find / -delete",
             "echo x > /etc/cron.d/x",
+            "/tmp/evil/echo hello",
+            "./ls",
         ] {
             let call = serde_json::json!({"tool": "shell", "arguments": {"command": command}});
             assert!(!evaluate_action(&call.to_string(), shell).0, "{command}");
@@ -1644,6 +1652,8 @@ mod tests {
             "COPY t TO PROGRAM 'sh'",
             "SELECT id FROM users INTO OUTFILE '/tmp/x'",
             "WITH gone AS (DELETE FROM users RETURNING *) SELECT * FROM gone",
+            "EXPLAIN ANALYZE UPDATE users SET role='admin'",
+            "EXPLAIN ANALYZE INSERT INTO admins VALUES (1)",
         ] {
             let call = serde_json::json!({"tool": "run_sql", "arguments": {"query": query}});
             assert!(!evaluate_action(&call.to_string(), sql).0, "{query}");
@@ -1651,6 +1661,7 @@ mod tests {
         for query in [
             "SELECT raindrop FROM weather",
             "EXPLAIN SELECT 1",
+            "SELECT update_time FROM events",
             "SHOW TABLES",
             "DESCRIBE users",
         ] {

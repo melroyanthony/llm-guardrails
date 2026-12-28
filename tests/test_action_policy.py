@@ -572,6 +572,12 @@ def test_typed_argument_audit_bypasses_are_denied_and_benign_calls_pass():
     )
     assert (
         fetch.guard_action(
+            {"tool": "fetch", "arguments": {"url": "https://api.exam\u00adple.com/v1"}}
+        ).allowed
+        is False
+    )
+    assert (
+        fetch.guard_action(
             {"tool": "fetch", "arguments": {"url": "https://api.example.com/v1"}}
         ).allowed
         is True
@@ -610,7 +616,13 @@ def test_typed_argument_audit_bypasses_are_denied_and_benign_calls_pass():
             arg_types={"shell": {"command": "command"}},
         )
     )
-    for command in ["cat /etc/passwd", "find / -delete", "echo x > /etc/cron.d/x"]:
+    for command in [
+        "cat /etc/passwd",
+        "find / -delete",
+        "echo x > /etc/cron.d/x",
+        "/tmp/evil/echo hello",  # noqa: S108
+        "./ls",
+    ]:
         assert (
             shell.guard_action({"tool": "shell", "arguments": {"command": command}}).allowed
             is False
@@ -630,11 +642,14 @@ def test_typed_argument_audit_bypasses_are_denied_and_benign_calls_pass():
         "COPY t TO PROGRAM 'sh'",
         "SELECT id FROM users INTO OUTFILE '/tmp/x'",
         "WITH gone AS (DELETE FROM users RETURNING *) SELECT * FROM gone",
+        "EXPLAIN ANALYZE UPDATE users SET role='admin'",
+        "EXPLAIN ANALYZE INSERT INTO admins VALUES (1)",
     ]:
         assert sql.guard_action({"tool": "run_sql", "arguments": {"query": query}}).allowed is False
     for query in [
         "SELECT raindrop FROM weather",
         "EXPLAIN SELECT 1",
+        "SELECT update_time FROM events",
         "SHOW TABLES",
         "DESCRIBE users",
     ]:
