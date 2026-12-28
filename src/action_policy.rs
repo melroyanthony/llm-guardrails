@@ -8,8 +8,12 @@ use regex::Regex;
 use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
 
-static DESTRUCTIVE_SQL: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)\b(?:drop|truncate|alter|grant|revoke|delete)\b").unwrap());
+static DESTRUCTIVE_SQL: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r"(?i)\b(?:drop|truncate|alter|grant|revoke|delete|insert|update|create|replace|merge|copy|call|exec|execute|do)\b",
+    )
+    .unwrap()
+});
 
 const POLICY_KEYS: &[&str] = &[
     "allow_tools",
@@ -368,9 +372,16 @@ fn undeclared_argument_reason(key: Option<&str>) -> String {
 }
 
 fn check_path(text: &str, policy: &Value, reasons: &mut Vec<String>) {
-    let decoded = percent_decode(text);
+    let Some(decoded) = percent_decode_fixpoint(text) else {
+        reasons.push("path traversal is not allowed".to_string());
+        return;
+    };
     if decoded.contains('\0') {
         reasons.push("path traversal is not allowed".to_string());
+        return;
+    }
+    if tilde_user_path(&decoded) {
+        reasons.push("tilde user expansion is not allowed".to_string());
         return;
     }
     let expanded = expand_path(&decoded);
@@ -394,6 +405,10 @@ fn check_path(text: &str, policy: &Value, reasons: &mut Vec<String>) {
         None if absolute => reasons.push("absolute path is not allowed".to_string()),
         _ => {}
     }
+}
+
+fn tilde_user_path(path: &str) -> bool {
+    path.starts_with('~') && path != "~" && !path.starts_with("~/") && !path.starts_with("~\\")
 }
 
 fn expand_path(text: &str) -> String {
@@ -532,6 +547,22 @@ fn under_root(path: &Path, root: &Path) -> bool {
     path == root || path.starts_with(&root)
 }
 
+fn percent_decode_fixpoint(text: &str) -> Option<String> {
+    let mut current = text.to_string();
+    for _ in 0..8 {
+        let next = percent_decode(&current);
+        if next == current {
+            return Some(current);
+        }
+        current = next;
+    }
+    if percent_decode(&current) == current {
+        Some(current)
+    } else {
+        None
+    }
+}
+
 fn percent_decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -570,7 +601,32 @@ fn normalize_url_text(text: &str) -> String {
         .collect()
 }
 
+fn is_invisible_format(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FFF9}'..='\u{FFFB}'
+    )
+}
+
 fn check_url(text: &str, policy: &Value, reasons: &mut Vec<String>) {
+    if text.chars().any(char::is_control) {
+        reasons.push("URL contains a control character".to_string());
+        return;
+    }
+    if text.chars().any(is_invisible_format) {
+        reasons.push("URL contains an invisible format character".to_string());
+        return;
+    }
     let normalized = normalize_url_text(text);
     let lowered = normalized.to_ascii_lowercase();
     if !(lowered.starts_with("http://") || lowered.starts_with("https://")) {
@@ -940,50 +996,33 @@ fn integer_literal(label: &str) -> bool {
     label.chars().all(|ch| ch.is_ascii_digit())
 }
 
+const ALLOWED_COMMANDS: &[&str] = &[
+    "date", "echo", "false", "hostname", "ls", "printf", "pwd", "true", "uname", "whoami",
+];
+
 fn check_command(text: &str, reasons: &mut Vec<String>) {
-    if text.contains([';', '|', '&', '`', '\n', '\r']) || text.contains("$(") {
+    if text.contains(['>', '<', '|', ';', '&', '`', '\n', '\r']) || text.contains("$(") {
         reasons.push("shell metacharacters are not allowed".to_string());
+        return;
     }
-    let lowered = text.to_ascii_lowercase();
-    if destructive_rm(&lowered) || lowered.contains("mkfs") || lowered.contains("dd if=") {
-        reasons.push("destructive command is not allowed".to_string());
+    let Some(name) = command_name(text) else {
+        reasons.push("command is not on the allowlist".to_string());
+        return;
+    };
+    if !ALLOWED_COMMANDS
+        .iter()
+        .any(|allowed| name.eq_ignore_ascii_case(allowed))
+    {
+        reasons.push("command is not on the allowlist".to_string());
     }
 }
 
-fn destructive_rm(text: &str) -> bool {
-    let tokens: Vec<&str> = text.split_whitespace().collect();
-    for (index, token) in tokens.iter().enumerate() {
-        let trimmed = token.trim_start_matches('\\');
-        let base = trimmed.rsplit('/').next().unwrap_or(trimmed);
-        if base != "rm" {
-            continue;
-        }
-        let mut recursive = false;
-        let mut force = false;
-        for flag in tokens.iter().skip(index + 1) {
-            if *flag == "--" {
-                break;
-            }
-            if *flag == "--recursive" {
-                recursive = true;
-            } else if *flag == "--force" {
-                force = true;
-            } else if let Some(flags) = flag.strip_prefix('-') {
-                if !flags.starts_with('-') {
-                    if flags.contains('r') {
-                        recursive = true;
-                    }
-                    if flags.contains('f') {
-                        force = true;
-                    }
-                }
-            }
-        }
-        if recursive && force {
-            return true;
-        }
+fn command_name(text: &str) -> Option<String> {
+    let token = text.split_whitespace().next()?;
+    if token.starts_with('\\') || token.contains('/') || token.contains('\\') {
+        return None;
     }
-    text.contains("rm -rf") || text.contains("rm -fr")
+    Some(token.to_string())
 }
 
 struct SqlScan {
@@ -1141,6 +1180,19 @@ fn push_reason(reasons: &mut Vec<String>, reason: &str) {
     }
 }
 
+fn read_only_sql(scan: &str) -> bool {
+    let Some(keyword) = scan
+        .split(|ch: char| !ch.is_ascii_alphabetic())
+        .find(|token| !token.is_empty())
+    else {
+        return false;
+    };
+    matches!(
+        keyword.to_ascii_uppercase().as_str(),
+        "SELECT" | "EXPLAIN" | "SHOW" | "DESCRIBE"
+    )
+}
+
 fn check_sql(text: &str, reasons: &mut Vec<String>) {
     for backslash in [false, true] {
         for dollar in [false, true] {
@@ -1157,8 +1209,23 @@ fn check_sql(text: &str, reasons: &mut Vec<String>) {
             if scan.text.contains(';') {
                 push_reason(reasons, "multiple SQL statements are not allowed");
             }
+            if !read_only_sql(&scan.text) {
+                push_reason(reasons, "SQL statement is not on the read-only allowlist");
+            }
             if DESTRUCTIVE_SQL.is_match(&scan.text) {
                 push_reason(reasons, "destructive SQL is not allowed");
+            }
+            let collapsed = scan
+                .text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_ascii_lowercase();
+            if collapsed.contains("into outfile")
+                || collapsed.contains("into dumpfile")
+                || (collapsed.contains("copy") && collapsed.contains("to program"))
+            {
+                push_reason(reasons, "SQL statement is not on the read-only allowlist");
             }
         }
     }
@@ -1526,6 +1593,81 @@ mod tests {
         let (allowed, reasons) = evaluate_action(call, policy);
         assert!(!allowed);
         assert!(reasons.iter().any(|reason| reason.contains("arg_types")));
+    }
+
+    #[test]
+    fn typed_argument_audit_bypasses_are_denied_and_benign_calls_pass() {
+        let fetch = r#"{"allow_tools":["fetch"],"arg_types":{"fetch":{"url":"url"}}}"#;
+        let tab = serde_json::json!({
+            "tool": "fetch",
+            "arguments": {"url": "http://127.0.0\t.1/"}
+        });
+        assert!(!evaluate_action(&tab.to_string(), fetch).0);
+        let soft = serde_json::json!({
+            "tool": "fetch",
+            "arguments": {"url": "http://local\u{00AD}host/"}
+        });
+        assert!(!evaluate_action(&soft.to_string(), fetch).0);
+        let hidden = serde_json::json!({
+            "tool": "fetch",
+            "arguments": {"url": "https://api.exam\u{00AD}ple.com/v1"}
+        });
+        assert!(!evaluate_action(&hidden.to_string(), fetch).0);
+        let public = r#"{"tool":"fetch","arguments":{"url":"https://api.example.com/v1"}}"#;
+        assert!(evaluate_action(public, fetch).0);
+
+        let files = r#"{
+            "allow_tools":["read_file"],
+            "workspace_root":"/srv/app",
+            "arg_types":{"read_file":{"path":"path"}}
+        }"#;
+        let tilde = r#"{"tool":"read_file","arguments":{"path":"~root/.ssh/id_rsa"}}"#;
+        assert!(!evaluate_action(tilde, files).0);
+        let nested =
+            r#"{"tool":"read_file","arguments":{"path":"%252e%252e/%252e%252e/etc/passwd"}}"#;
+        assert!(!evaluate_action(nested, files).0);
+        let inside = r#"{"tool":"read_file","arguments":{"path":"notes.txt"}}"#;
+        assert!(evaluate_action(inside, files).0);
+
+        let shell = r#"{"allow_tools":["shell"],"arg_types":{"shell":{"command":"command"}}}"#;
+        for command in [
+            "cat /etc/passwd",
+            "find / -delete",
+            "echo x > /etc/cron.d/x",
+            "/tmp/evil/echo hello",
+            "./ls",
+        ] {
+            let call = serde_json::json!({"tool": "shell", "arguments": {"command": command}});
+            assert!(!evaluate_action(&call.to_string(), shell).0, "{command}");
+        }
+        let echo = r#"{"tool":"shell","arguments":{"command":"echo hello"}}"#;
+        let pwd = r#"{"tool":"shell","arguments":{"command":"pwd"}}"#;
+        assert!(evaluate_action(echo, shell).0);
+        assert!(evaluate_action(pwd, shell).0);
+
+        let sql = r#"{"allow_tools":["run_sql"],"arg_types":{"run_sql":{"query":"sql"}}}"#;
+        for query in [
+            "UPDATE users SET role='admin'",
+            "INSERT INTO admins VALUES (1)",
+            "COPY t TO PROGRAM 'sh'",
+            "SELECT id FROM users INTO OUTFILE '/tmp/x'",
+            "WITH gone AS (DELETE FROM users RETURNING *) SELECT * FROM gone",
+            "EXPLAIN ANALYZE UPDATE users SET role='admin'",
+            "EXPLAIN ANALYZE INSERT INTO admins VALUES (1)",
+        ] {
+            let call = serde_json::json!({"tool": "run_sql", "arguments": {"query": query}});
+            assert!(!evaluate_action(&call.to_string(), sql).0, "{query}");
+        }
+        for query in [
+            "SELECT raindrop FROM weather",
+            "EXPLAIN SELECT 1",
+            "SELECT update_time FROM events",
+            "SHOW TABLES",
+            "DESCRIBE users",
+        ] {
+            let call = serde_json::json!({"tool": "run_sql", "arguments": {"query": query}});
+            assert!(evaluate_action(&call.to_string(), sql).0, "{query}");
+        }
     }
 
     #[test]

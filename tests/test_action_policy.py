@@ -551,3 +551,106 @@ def test_unknown_arg_types_kind_is_rejected_at_evaluate():
     decision = evaluate_call({"tool": "fetch", "arguments": {}}, policy)
     assert decision.allowed is False
     assert any("arg_types" in reason for reason in decision.reasons)
+
+
+def test_typed_argument_audit_bypasses_are_denied_and_benign_calls_pass():
+    fetch = GuardrailsPipeline(
+        action_policy=ActionPolicy(
+            allow_tools=["fetch"],
+            arg_types={"fetch": {"url": "url"}},
+        )
+    )
+    assert (
+        fetch.guard_action({"tool": "fetch", "arguments": {"url": "http://127.0.0\t.1/"}}).allowed
+        is False
+    )
+    assert (
+        fetch.guard_action(
+            {"tool": "fetch", "arguments": {"url": "http://local\u00adhost/"}}
+        ).allowed
+        is False
+    )
+    assert (
+        fetch.guard_action(
+            {"tool": "fetch", "arguments": {"url": "https://api.exam\u00adple.com/v1"}}
+        ).allowed
+        is False
+    )
+    assert (
+        fetch.guard_action(
+            {"tool": "fetch", "arguments": {"url": "https://api.example.com/v1"}}
+        ).allowed
+        is True
+    )
+
+    files = GuardrailsPipeline(
+        action_policy=ActionPolicy(
+            allow_tools=["read_file"],
+            workspace_root="/srv/app",
+            arg_types={"read_file": {"path": "path"}},
+        )
+    )
+    assert (
+        files.guard_action(
+            {"tool": "read_file", "arguments": {"path": "~root/.ssh/id_rsa"}}
+        ).allowed
+        is False
+    )
+    assert (
+        files.guard_action(
+            {
+                "tool": "read_file",
+                "arguments": {"path": "%252e%252e/%252e%252e/etc/passwd"},
+            }
+        ).allowed
+        is False
+    )
+    assert (
+        files.guard_action({"tool": "read_file", "arguments": {"path": "notes.txt"}}).allowed
+        is True
+    )
+
+    shell = GuardrailsPipeline(
+        action_policy=ActionPolicy(
+            allow_tools=["shell"],
+            arg_types={"shell": {"command": "command"}},
+        )
+    )
+    for command in [
+        "cat /etc/passwd",
+        "find / -delete",
+        "echo x > /etc/cron.d/x",
+        "/tmp/evil/echo hello",  # noqa: S108
+        "./ls",
+    ]:
+        assert (
+            shell.guard_action({"tool": "shell", "arguments": {"command": command}}).allowed
+            is False
+        ), command
+    assert shell.guard_action({"tool": "shell", "arguments": {"command": "echo hello"}}).allowed
+    assert shell.guard_action({"tool": "shell", "arguments": {"command": "pwd"}}).allowed
+
+    sql = GuardrailsPipeline(
+        action_policy=ActionPolicy(
+            allow_tools=["run_sql"],
+            arg_types={"run_sql": {"query": "sql"}},
+        )
+    )
+    for query in [
+        "UPDATE users SET role='admin'",
+        "INSERT INTO admins VALUES (1)",
+        "COPY t TO PROGRAM 'sh'",
+        "SELECT id FROM users INTO OUTFILE '/tmp/x'",
+        "WITH gone AS (DELETE FROM users RETURNING *) SELECT * FROM gone",
+        "EXPLAIN ANALYZE UPDATE users SET role='admin'",
+        "EXPLAIN ANALYZE INSERT INTO admins VALUES (1)",
+    ]:
+        assert sql.guard_action({"tool": "run_sql", "arguments": {"query": query}}).allowed is False
+    for query in [
+        "SELECT raindrop FROM weather",
+        "EXPLAIN SELECT 1",
+        "SELECT update_time FROM events",
+        "SHOW TABLES",
+        "DESCRIBE users",
+    ]:
+        assert sql.guard_action({"tool": "run_sql", "arguments": {"query": query}}).allowed is True
