@@ -9,7 +9,7 @@
 | Switch | Default | What it does |
 | --- | --- | --- |
 | `pii_enabled` | `True` | Redact on the way in, restore on the way out |
-| `injection_enabled` | `True` | Score patterns in the sanitised prompt |
+| `injection_enabled` | `True` | Score patterns in the raw input prompt |
 | `output_validation_enabled` | `True` | Apply `ValidationRules` to the reply |
 | `validation_rules` | `None` | Rules passed to the output validator |
 | `injection_threshold` | `0.5` | Classify injection when the score reaches this. A value outside 0 to 1, including NaN, raises `ValueError` at construction. A bool or a non-number raises `TypeError`. |
@@ -31,7 +31,7 @@ Placeholders look like `<<EMAIL_1>>` and `<<PHONE_1>>`. The mapping is `{placeho
 
 ## Injection
 
-`pre.injection.score` is a float. `pre.injection.is_injection` is true when that score is at least the threshold. `pre.blocked` stays false for injection unless `injection_blocking=True`. `matched_rules` names the patterns that fired. A low score is not a guarantee that the prompt is harmless.
+`pre.injection.score` is a float. `pre.injection.is_injection` is true when that score is at least the threshold. `pre.blocked` stays false for injection unless `injection_blocking=True`. `matched_rules` names the patterns that fired. A low score is not a guarantee that the prompt is harmless. `pre_process` scores the raw input. `sanitised_text` stays redacted, including when `injection_blocking=True` blocks the call.
 
 `InjectionDetector(use_ml=True, model_path=...)` adds the optional ONNX stage from `ferroguard[ml]`. That stage is experimental. `score`, `detect`, and `analyse` then return `max(regex_score, onnx_score)`, and the session runs only when the regex score is below `1.0`. Inputs longer than 512 tokens are scored in overlapping windows and the window scores are combined with a max. Each detector holds one session lock, so concurrent `score` calls on that detector run one batch at a time. `GuardrailsPipeline(use_ml=True)` turns that stage on for the built-in injection guard and the PII NER stage. The pipeline still reports the score and does not block unless `injection_blocking=True`. `injection_model_path` and `pii_model_path` are separate directories. The default pipeline stays on the regex scorers. See [Eval](eval.md) for the pinned models and the held-out rates.
 

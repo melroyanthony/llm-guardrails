@@ -42,6 +42,7 @@ class GuardContext(BaseModel):
     stream_window: str | None = None
     stream_complete: bool = False
     stream_scan: StreamMemory | None = None
+    raw_text: str | None = None
 
 
 class GuardResult(BaseModel):
@@ -242,8 +243,15 @@ class InjectionGuard(Guard):
         self.blocking = blocking
 
     def check(self, text: str, *, context: GuardContext) -> GuardResult:
-        """Report the injection score. Block only when blocking is opted in."""
-        injection = self._detector.analyse(text, threshold=context.injection_threshold)
+        """Report the injection score. Block only when blocking is opted in.
+
+        Pipeline input scoring uses ``context.raw_text`` when that field is
+        set, so PII placeholders do not reach the detector. A direct call
+        with the default context still scores ``text``. The result text
+        stays the redacted input.
+        """
+        scored = context.raw_text if context.raw_text is not None else text
+        injection = self._detector.analyse(scored, threshold=context.injection_threshold)
         blocked = self.blocking and injection.is_injection
         return GuardResult(
             name=self.name,
