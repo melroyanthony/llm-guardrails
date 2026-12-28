@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.10.5](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.10.5) (2026-12-28)
+
+### Bug Fixes
+
+* fix(injection): score raw input text so PII placeholders do not trip ML
+
 ## [0.10.4](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.10.4) (2026-12-27)
 
 ### Documentation
