@@ -815,8 +815,8 @@ pub fn pii_redact_batch(
 /// The scan is single-pass: a restored value is not scanned again, so a
 /// value that contains another placeholder token is left as written.
 /// Placeholders inside URLs, scheme-less links, relative query paths,
-/// Markdown links or images, Markdown reference definitions, and HTML
-/// attribute values stay unrestored.
+/// Markdown links or images, Markdown reference definitions, HTML
+/// attribute values, and `<script>` or `<style>` bodies stay unrestored.
 pub fn pii_restore(text: &str, mapping: &HashMap<String, String>) -> String {
     let flags = placeholder_block_flags(text);
     let mut flag_index = 0;
@@ -882,7 +882,9 @@ pub fn next_placeholder(text: &str, cursor: usize) -> Option<(usize, usize)> {
 fn placeholder_block_flags(text: &str) -> Vec<bool> {
     let bytes = text.as_bytes();
     let ref_ranges = reference_definition_block_ranges(text);
+    let raw_ranges = raw_element_block_ranges(text);
     let mut range_index = 0;
+    let mut raw_index = 0;
     let mut flags = Vec::new();
     let mut html = HtmlScan::Outside;
     let mut md_depth = 0i32;
@@ -896,14 +898,20 @@ fn placeholder_block_flags(text: &str) -> Vec<bool> {
             while range_index < ref_ranges.len() && ref_ranges[range_index].1 <= index {
                 range_index += 1;
             }
+            while raw_index < raw_ranges.len() && raw_ranges[raw_index].1 <= index {
+                raw_index += 1;
+            }
             let in_ref = range_index < ref_ranges.len()
                 && index >= ref_ranges[range_index].0
                 && index < ref_ranges[range_index].1;
+            let in_raw = raw_index < raw_ranges.len()
+                && index >= raw_ranges[raw_index].0
+                && index < raw_ranges[raw_index].1;
             let prefix = &text[token_start..index];
             if !token_blocked && url_prefix_blocks(prefix) {
                 token_blocked = true;
             }
-            flags.push(html.blocks_restore() || md_depth > 0 || in_ref || token_blocked);
+            flags.push(html.blocks_restore() || md_depth > 0 || in_ref || in_raw || token_blocked);
             index = end;
             slash_run = 0;
             continue;
@@ -912,10 +920,17 @@ fn placeholder_block_flags(text: &str) -> Vec<bool> {
         let byte = bytes[index];
         let escaped = slash_run % 2 == 1;
         html = next_html_state(html, bytes, index);
+        let md_before = md_depth;
         md_depth = next_markdown_depth(md_depth, bytes, index, escaped);
         if is_token_break(byte) && !(escaped && byte == b')') {
-            token_start = index + 1;
-            token_blocked = false;
+            let markdown_closer = byte == b')' && md_before > 0 && md_depth < md_before;
+            let keep_url = matches!(byte, b')' | b']')
+                && url_prefix_blocks(&text[token_start..index])
+                && !closes_url_wrapper(text, token_start, index, byte, markdown_closer);
+            if !keep_url {
+                token_start = index + 1;
+                token_blocked = false;
+            }
         }
         if byte == b'\\' {
             slash_run += 1;
@@ -1001,6 +1016,34 @@ fn next_markdown_depth(depth: i32, bytes: &[u8], index: usize, escaped: bool) ->
 
 fn is_token_break(byte: u8) -> bool {
     byte.is_ascii_whitespace() || matches!(byte, b'<' | b'>' | b')' | b']')
+}
+
+fn closes_url_wrapper(
+    text: &str,
+    token_start: usize,
+    index: usize,
+    closer: u8,
+    markdown_closer: bool,
+) -> bool {
+    if markdown_closer {
+        return true;
+    }
+    let opener = if closer == b')' { b'(' } else { b'[' };
+    let token = &text[token_start..index];
+    let stripped = strip_leading_delimiters(token);
+    let url_at = token_start + (token.len() - stripped.len());
+    if url_at == 0 || text.as_bytes()[url_at - 1] != opener {
+        return false;
+    }
+    let mut depth = 0i32;
+    for &byte in &text.as_bytes()[url_at..index] {
+        if byte == opener {
+            depth += 1;
+        } else if byte == closer {
+            depth -= 1;
+        }
+    }
+    depth == 0
 }
 
 fn url_prefix_blocks(prefix: &str) -> bool {
@@ -1109,6 +1152,19 @@ fn reference_definition_block_ranges(text: &str) -> Vec<(usize, usize)> {
         }
         if let Some(dest_at) = link_reference_destination_offset(&text[start..line_end]) {
             ranges.push((start + dest_at, line_end));
+        } else if reference_destination_continues(&text[start..line_end]) && end < bytes.len() {
+            let next_start = end + 1;
+            let mut next_end = next_start;
+            while next_end < bytes.len() && bytes[next_end] != b'\n' {
+                next_end += 1;
+            }
+            let mut next_line_end = next_end;
+            if next_line_end > next_start && bytes[next_line_end - 1] == b'\r' {
+                next_line_end -= 1;
+            }
+            if let Some(range) = continued_destination_range(text, next_start, next_line_end) {
+                ranges.push(range);
+            }
         }
         if end >= bytes.len() {
             break;
@@ -1116,6 +1172,135 @@ fn reference_definition_block_ranges(text: &str) -> Vec<(usize, usize)> {
         start = end + 1;
     }
     ranges
+}
+
+fn reference_destination_continues(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    let mut index = 0usize;
+    let mut indent = 0usize;
+    while index < bytes.len() && bytes[index] == b' ' && indent < 3 {
+        index += 1;
+        indent += 1;
+    }
+    if index < bytes.len() && bytes[index] == b' ' {
+        return false;
+    }
+    if index >= bytes.len() || bytes[index] != b'[' {
+        return false;
+    }
+    index += 1;
+    let label_start = index;
+    while index < bytes.len() && bytes[index] != b']' {
+        index += 1;
+    }
+    if index >= bytes.len() || index == label_start {
+        return false;
+    }
+    index += 1;
+    if index >= bytes.len() || bytes[index] != b':' {
+        return false;
+    }
+    index += 1;
+    bytes[index..]
+        .iter()
+        .all(|byte| *byte == b' ' || *byte == b'\t')
+}
+
+fn continued_destination_range(
+    text: &str,
+    line_start: usize,
+    line_end: usize,
+) -> Option<(usize, usize)> {
+    let line = &text[line_start..line_end];
+    let bytes = line.as_bytes();
+    let mut index = 0usize;
+    let mut indent = 0usize;
+    while index < bytes.len() && bytes[index] == b' ' && indent < 3 {
+        index += 1;
+        indent += 1;
+    }
+    parse_link_destination(line, index)?;
+    Some((line_start + index, line_end))
+}
+
+fn raw_element_block_ranges(text: &str) -> Vec<(usize, usize)> {
+    let lower = text.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut ranges = Vec::new();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'<' {
+            if let Some((name, after_name)) = raw_open_tag(bytes, index) {
+                let Some(tag_end) = find_raw_tag_end(bytes, after_name) else {
+                    ranges.push((index, bytes.len()));
+                    break;
+                };
+                let body_start = tag_end + 1;
+                if let Some(close_at) = find_raw_close(bytes, body_start, name) {
+                    ranges.push((body_start, close_at));
+                    index = close_at;
+                    continue;
+                }
+                ranges.push((body_start, bytes.len()));
+                break;
+            }
+        }
+        index += 1;
+    }
+    ranges
+}
+
+fn raw_open_tag(bytes: &[u8], index: usize) -> Option<(&'static str, usize)> {
+    let rest = bytes.get(index + 1..)?;
+    for name in ["script", "style"] {
+        let name_bytes = name.as_bytes();
+        if rest.len() >= name_bytes.len() && rest[..name_bytes.len()] == *name_bytes {
+            let after = index + 1 + name_bytes.len();
+            if after == bytes.len()
+                || matches!(bytes[after], b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r')
+            {
+                return Some((name, after));
+            }
+        }
+    }
+    None
+}
+
+fn find_raw_tag_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut index = start;
+    let mut quote = None;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if let Some(active) = quote {
+            if byte == active {
+                quote = None;
+            }
+        } else if byte == b'"' || byte == b'\'' {
+            quote = Some(byte);
+        } else if byte == b'>' {
+            return Some(index);
+        }
+        index += 1;
+    }
+    None
+}
+
+fn find_raw_close(bytes: &[u8], start: usize, name: &str) -> Option<usize> {
+    let needle = format!("</{name}");
+    let needle = needle.as_bytes();
+    let mut index = start;
+    while index + needle.len() <= bytes.len() {
+        if bytes[index..index + needle.len()] == *needle {
+            let after = index + needle.len();
+            if after == bytes.len()
+                || matches!(bytes[after], b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r')
+            {
+                return Some(index);
+            }
+        }
+        index += 1;
+    }
+    None
 }
 
 fn link_reference_destination_offset(line: &str) -> Option<usize> {
@@ -1685,6 +1870,14 @@ mod tests {
             "(/search?q=<<EMAIL_1>>)",
             "[x](a\\) <<EMAIL_1>>)",
             "[ref]: contact?email=<<EMAIL_1>>",
+            "https://evil.test/?q=)<<EMAIL_1>>",
+            "https://evil.test/?q=]<<EMAIL_1>>",
+            "[ref]:\n  https://evil.test/?q=)<<EMAIL_1>>",
+            "<script><<EMAIL_1>></script>",
+            "<SCRIPT type=\"text/javascript\">\n<<EMAIL_1>>\n</SCRIPT>",
+            "<style>\n.x { content: \"<<EMAIL_1>>\"; }\n</style>",
+            "<script src=\"app.js\"><<EMAIL_1>>",
+            "<style><<EMAIL_1>>",
         ];
         for text in blocked {
             assert_eq!(pii_restore(text, &mapping), text, "{text}");
@@ -1720,6 +1913,18 @@ mod tests {
         assert_eq!(
             pii_restore("[x](a\\\\) <<EMAIL_1>>", &mapping),
             "[x](a\\\\) alice@example.com"
+        );
+        assert_eq!(
+            pii_restore("[x](https://example.com) <<EMAIL_1>>", &mapping),
+            "[x](https://example.com) alice@example.com"
+        );
+        assert_eq!(
+            pii_restore("(https://example.com) <<EMAIL_1>>", &mapping),
+            "(https://example.com) alice@example.com"
+        );
+        assert_eq!(
+            pii_restore("<script>ok</script> <<EMAIL_1>>", &mapping),
+            "<script>ok</script> alice@example.com"
         );
     }
 

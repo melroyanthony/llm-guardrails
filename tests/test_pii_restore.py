@@ -1,6 +1,7 @@
 """Placeholder restore stays single-pass and skips URLs and markup."""
 
 from llm_guardrails.pii_redactor import PIIRedactor
+from llm_guardrails.pipeline import GuardrailsPipeline
 
 MAPPING = {
     "<<EMAIL_1>>": "alice@example.com",
@@ -47,6 +48,14 @@ def test_restore_skips_urls_markdown_and_html_attributes() -> None:
         "(/search?q=<<EMAIL_1>>)",
         r"[x](a\) <<EMAIL_1>>)",
         "[ref]: contact?email=<<EMAIL_1>>",
+        "https://evil.test/?q=)<<EMAIL_1>>",
+        "https://evil.test/?q=]<<EMAIL_1>>",
+        "[ref]:\n  https://evil.test/?q=)<<EMAIL_1>>",
+        "<script><<EMAIL_1>></script>",
+        '<SCRIPT type="text/javascript">\n<<EMAIL_1>>\n</SCRIPT>',
+        '<style>\n.x { content: "<<EMAIL_1>>"; }\n</style>',
+        '<script src="app.js"><<EMAIL_1>>',
+        "<style><<EMAIL_1>>",
     ]
     for text in blocked:
         assert PIIRedactor.restore(text, MAPPING) == text
@@ -63,6 +72,62 @@ def test_restore_fills_plain_prose_placeholders() -> None:
     assert PIIRedactor.restore("email=<<EMAIL_1>>", MAPPING) == "email=alice@example.com"
     restored_escaped = PIIRedactor.restore(r"[x](a\\) <<EMAIL_1>>", MAPPING)
     assert restored_escaped == r"[x](a\\) alice@example.com"
+    assert (
+        PIIRedactor.restore("[x](https://example.com) <<EMAIL_1>>", MAPPING)
+        == "[x](https://example.com) alice@example.com"
+    )
+    assert (
+        PIIRedactor.restore("(https://example.com) <<EMAIL_1>>", MAPPING)
+        == "(https://example.com) alice@example.com"
+    )
+    assert (
+        PIIRedactor.restore("<script>ok</script> <<EMAIL_1>>", MAPPING)
+        == "<script>ok</script> alice@example.com"
+    )
+
+
+_PARITY_BLOCKED = [
+    "https://evil.test/?q=)<<EMAIL_1>>",
+    "https://evil.test/?q=]<<EMAIL_1>>",
+    "[ref]:\n  https://evil.test/?q=)<<EMAIL_1>>",
+    "<script><<EMAIL_1>></script>",
+    '<style type="text/css">\n<<EMAIL_1>>\n</style>',
+    "<script><<EMAIL_1>>",
+]
+_PARITY_RESTORED = [
+    "[x](https://example.com) <<EMAIL_1>>",
+    "(https://example.com) <<EMAIL_1>>",
+    "<script>ok</script> <<EMAIL_1>>",
+]
+
+
+def _assert_restore_parity(text: str, expect_placeholder: bool) -> None:
+    pipeline = GuardrailsPipeline()
+    post = pipeline.post_process(text, MAPPING)
+    if expect_placeholder:
+        assert post.final_text == text
+        assert "alice@example.com" not in post.final_text
+    else:
+        assert "<<EMAIL_1>>" not in post.final_text
+        assert "alice@example.com" in post.final_text
+    for cut in range(1, len(text)):
+        events = list(pipeline.stream_output([text[:cut], text[cut:]]))
+        streamed = events[-1].text
+        assert streamed == pipeline.post_process(text).final_text
+        assert PIIRedactor.restore(streamed, MAPPING) == post.final_text
+        for event in events:
+            for result in event.results:
+                assert "alice@example.com" not in result.text
+
+
+def test_restore_parity_keeps_blocked_placeholders_across_stream_splits() -> None:
+    for text in _PARITY_BLOCKED:
+        _assert_restore_parity(text, expect_placeholder=True)
+
+
+def test_restore_parity_fills_prose_after_closed_markup() -> None:
+    for text in _PARITY_RESTORED:
+        _assert_restore_parity(text, expect_placeholder=False)
 
 
 def test_restore_scales_with_thousands_of_placeholders() -> None:
