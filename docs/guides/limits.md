@@ -14,6 +14,7 @@ Ferroguard is a library of heuristics. Use it as one check in your own system.
 - Credit-card detection keeps issuer prefixes, a Luhn check, and one separator kind. Mixed separators (for example `4111 1111-1111 1111` or `4111 - 1111 - 1111 - 1111`), dot-separated cards, single-spaced digits, and 12-digit Maestro cards are left as written.
 - Output validation is not a full schema language. `hedging_score` counts hedging phrases. It is not a hallucination detector. `PostProcessResult.blocked` is true when an output guard stops the call.
 - Restore leaves a placeholder unrestored inside a URL, including a URL that contains `)` or `]`, a Markdown reference destination on the next line, and a `<script>` or `<style>` body. An unclosed `<script>` or `<style>` keeps every later placeholder unrestored. Prose after a closed Markdown link or a parenthesised URL still restores.
+- Any `<script` or `<style` in prose, for example "wrap it in a <script> tag, then email <<EMAIL_1>>", leaves every later placeholder unrestored to EOF, because unclosed tags fail closed.
 
 ## HTTP demo
 

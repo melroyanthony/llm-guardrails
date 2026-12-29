@@ -50,6 +50,8 @@ def test_restore_skips_urls_markdown_and_html_attributes() -> None:
         "[ref]: contact?email=<<EMAIL_1>>",
         "https://evil.test/?q=)<<EMAIL_1>>",
         "https://evil.test/?q=]<<EMAIL_1>>",
+        "(https://evil.test/?q=)<<EMAIL_1>>",
+        "[x](https://evil.test/?q=)<<EMAIL_1>>",
         "[ref]:\n  https://evil.test/?q=)<<EMAIL_1>>",
         "<script><<EMAIL_1>></script>",
         '<SCRIPT type="text/javascript">\n<<EMAIL_1>>\n</SCRIPT>',
@@ -89,6 +91,8 @@ def test_restore_fills_plain_prose_placeholders() -> None:
 _PARITY_BLOCKED = [
     "https://evil.test/?q=)<<EMAIL_1>>",
     "https://evil.test/?q=]<<EMAIL_1>>",
+    "(https://evil.test/?q=)<<EMAIL_1>>",
+    "[x](https://evil.test/?q=)<<EMAIL_1>>",
     "[ref]:\n  https://evil.test/?q=)<<EMAIL_1>>",
     "<script><<EMAIL_1>></script>",
     '<style type="text/css">\n<<EMAIL_1>>\n</style>',

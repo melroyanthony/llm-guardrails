@@ -924,9 +924,13 @@ fn placeholder_block_flags(text: &str) -> Vec<bool> {
         md_depth = next_markdown_depth(md_depth, bytes, index, escaped);
         if is_token_break(byte) && !(escaped && byte == b')') {
             let markdown_closer = byte == b')' && md_before > 0 && md_depth < md_before;
-            let keep_url = matches!(byte, b')' | b']')
-                && url_prefix_blocks(&text[token_start..index])
-                && !closes_url_wrapper(text, token_start, index, byte, markdown_closer);
+            let url_token =
+                matches!(byte, b')' | b']') && url_prefix_blocks(&text[token_start..index]);
+            let wrapper_closed =
+                url_token && closes_url_wrapper(text, token_start, index, byte, markdown_closer);
+            let glued_placeholder =
+                bytes.get(index + 1) == Some(&b'<') && bytes.get(index + 2) == Some(&b'<');
+            let keep_url = url_token && (!wrapper_closed || glued_placeholder);
             if !keep_url {
                 token_start = index + 1;
                 token_blocked = false;
@@ -1872,6 +1876,8 @@ mod tests {
             "[ref]: contact?email=<<EMAIL_1>>",
             "https://evil.test/?q=)<<EMAIL_1>>",
             "https://evil.test/?q=]<<EMAIL_1>>",
+            "(https://evil.test/?q=)<<EMAIL_1>>",
+            "[x](https://evil.test/?q=)<<EMAIL_1>>",
             "[ref]:\n  https://evil.test/?q=)<<EMAIL_1>>",
             "<script><<EMAIL_1>></script>",
             "<SCRIPT type=\"text/javascript\">\n<<EMAIL_1>>\n</SCRIPT>",
