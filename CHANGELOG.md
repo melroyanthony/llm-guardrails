@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## [0.10.5](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.10.5) (2026-12-30)
+
+### Bug Fixes
+
+* fix(injection): score raw input text so PII placeholders do not trip ML
+* fix(action): tighten typed-argument checks on tool calls
+* fix(restore): keep placeholders in broken URLs and raw HTML
+* fix(secrets): add prefixed and labelled secret formats
+* fix(secrets): end unquoted values at an inline comment
+
+### Tests
+
+* test(evals): add v2 recall floor and daily full eval
+
 ## [0.10.4](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.10.4) (2026-12-27)
 
 ### Documentation
