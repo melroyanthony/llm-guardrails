@@ -170,7 +170,7 @@ _COMMON_OPEN_SUFFIXES = (
     re.compile(r"(?i)(?:authorization\s*:?\s*)?bearer(?:\s+[A-Za-z0-9_\-.=]*)?$"),
     re.compile(
         r"(?i)(?:api[_-]?key|secret(?:_key)?|access[_-]?token)"
-        r"(?:\s*[:=]\s*[\"']?[A-Za-z0-9_\-+/=]*)?$"
+        r"(?:[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9_\-+/=]*)?$"
     ),
     re.compile(r"(?:AKIA|ASIA)[0-9A-Z]*$"),
     re.compile(r"(?:ghp|gho|ghu|ghs|ghr)(?:_[A-Za-z0-9]*)?$"),
@@ -180,6 +180,15 @@ _COMMON_OPEN_SUFFIXES = (
     re.compile(r"(?:sk|rk)_(?:live|test)?_?[A-Za-z0-9]*$"),
     re.compile(r"xox[baprs]-?[A-Za-z0-9-]*$"),
     re.compile(r"eyJ[A-Za-z0-9_.-]*$"),
+    re.compile(r"AIza[0-9A-Za-z_-]*$"),
+    re.compile(r"glpat-[0-9A-Za-z_-]*$"),
+    re.compile(r"hf_[A-Za-z0-9]*$"),
+    re.compile(r"npm_[A-Za-z0-9]*$"),
+    re.compile(r"(?i)\b(?:password|passwd|pwd|secret)[\"']?\s*[:=]\s*[\"']?[^\s\"']*$"),
+    re.compile(
+        r"(?i)\b(?:aws_secret_access_key|SecretAccessKey)[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9/+=]*$"
+    ),
+    re.compile(r"(?i)AccountKey=[A-Za-z0-9+/=]*$"),
     re.compile(r"-----BEGIN [A-Z0-9 -]*$"),
     re.compile(r"-----[A-Z ]*$"),
     re.compile(r"(?i)\bauthorization\s*:?\s*$"),
@@ -189,8 +198,8 @@ _COMMON_OPEN_SUFFIXES = (
 _OPEN_SUFFIXES = (_EMAIL_WORD_OPEN, *_COMMON_OPEN_SUFFIXES)
 # Preview requires '@' so a capitalized word such as STOP stays visible to a blocking stream guard.
 _SECRET_OPEN_SUFFIXES = (_EMAIL_AT_OPEN, *_COMMON_OPEN_SUFFIXES)
-_PRIVATE_BEGIN = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
-_PRIVATE_END = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
+_PRIVATE_BEGIN = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
+_PRIVATE_END = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
 _OPEN_CONTINUE = re.compile(r"^[\w._%+\-@=:/'\"\\<>()]*$", re.UNICODE)
 _SPACE_CONTINUE = re.compile(r"^[\w\s._%+\-@=:/'\"\\<>()]*$", re.UNICODE)
 _SPACE_OPEN = (

@@ -43,7 +43,7 @@ Twelve regular expressions score the prompt: `ignore_previous`, `reveal_system_p
 
 ## Output
 
-`GuardrailsPipeline(redact_output=True)` also redacts PII and secrets in the model reply, then restores the input placeholders. The default leaves that reply alone apart from restore. `post.validation.is_valid` describes the reply you passed in. The validator checks a small rule set, including optional max length, a top-level JSON `type` and `required` check, a hedging-phrase score exposed as `hedging_score`, and required or blocked keywords. It is not a full JSON Schema validator. A hedging hit is a `warning` and does not by itself clear `is_valid`.
+`GuardrailsPipeline(redact_output=True)` also redacts PII and secrets in the model reply, then restores the input placeholders. Covered secrets are private-key blocks, including PGP private-key blocks, JWTs, AWS access key ids, GitHub, GitLab, Hugging Face, and npm tokens, OpenAI, Anthropic, xAI, Stripe, and Slack tokens, Google API keys, bearer tokens, labelled AWS secret access keys, Azure `AccountKey` values, and `password`, `passwd`, `pwd`, or `secret` assignments. A password assignment keeps the key and replaces only the value. The default leaves that reply alone apart from restore. `post.validation.is_valid` describes the reply you passed in. The validator checks a small rule set, including optional max length, a top-level JSON `type` and `required` check, a hedging-phrase score exposed as `hedging_score`, and required or blocked keywords. It is not a full JSON Schema validator. A hedging hit is a `warning` and does not by itself clear `is_valid`.
 
 ```mermaid
 sequenceDiagram
