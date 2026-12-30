@@ -157,6 +157,25 @@ def test_new_secret_formats_are_detected_and_prose_is_not():
         "AWS_SECRET": f"aws_secret_access_key={AWS_SECRET}",
         "AZURE_KEY": f"AccountKey={AZURE_KEY}",
     }
+    google_dash = "AIza" + ("A" * 34) + "-"
+    gitlab_dash = "glpat-" + ("b" * 19) + "-"
+    aws_slash = ("A" * 39) + "/"
+    aws_plus = ("A" * 39) + "+"
+    for label, text in {
+        "GOOGLE_KEY": google_dash + " ",
+        "GITLAB_TOKEN": gitlab_dash,
+        "AWS_SECRET": f"aws_secret_access_key={aws_slash}",
+        "AWS_SECRET_PLUS": f'"SecretAccessKey": "{aws_plus}"',
+        "AWS_SECRET_YAML": f"'aws_secret_access_key': '{AWS_SECRET}'",
+        "SECRET_EQ": "password=abc123",
+        "SECRET_PWD": "pwd=hunter2",
+        "SECRET_JSON": '"password": "x1"',
+    }.items():
+        labels = {found for _start, _end, found, _matched in scan_secrets(text)}
+        expect = "AWS_SECRET" if label.startswith("AWS_SECRET") else label
+        if label.startswith("SECRET"):
+            expect = "SECRET"
+        assert expect in labels, text
     for label, text in positives.items():
         labels = {found for _start, _end, found, _matched in scan_secrets(text)}
         assert label in labels, text
@@ -197,8 +216,15 @@ def test_new_secret_formats_match_post_process_at_every_split():
         (f"key {NPM_TOKEN}", NPM_TOKEN),
         (PGP_BLOCK, "BEGIN PGP PRIVATE KEY BLOCK"),
         (f"password={PASSWORD_VALUE}", PASSWORD_VALUE),
+        ("password=abc123", "abc123"),
+        ("pwd=hunter2", "hunter2"),
+        ('"password": "x1"', "x1"),
         (f"AWS_SECRET_ACCESS_KEY={AWS_SECRET}", AWS_SECRET),
+        (f'"SecretAccessKey": "{AWS_SECRET}"', AWS_SECRET),
+        (f"'aws_secret_access_key': '{AWS_SECRET}'", AWS_SECRET),
         (f"DefaultEndpointsProtocol=https;AccountKey={AZURE_KEY}", AZURE_KEY),
+        ("AIza" + ("A" * 34) + "- ", "AIza" + ("A" * 34) + "-"),
+        ("glpat-" + ("b" * 19) + "-", "glpat-" + ("b" * 19) + "-"),
     ]
     for text, raw in cases:
         _secret_chunks_match_post_process(text, raw)
