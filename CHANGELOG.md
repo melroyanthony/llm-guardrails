@@ -10,7 +10,7 @@
 
 ### Bug Fixes
 
-* fix(injection): score raw input text so PII placeholders do not trip ML (#202)
+* fix(injection): score raw input text so PII placeholders do not trip ML. Injection scores now use the raw input, so a caller that tuned a threshold may see different scores (#202)
 * fix(restore): keep placeholders in broken URLs and raw HTML (#206)
 
 ### Security
