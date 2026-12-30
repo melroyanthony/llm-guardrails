@@ -204,7 +204,8 @@ fn password_capture<'a>(text: &'a str, found: &regex::Captures<'a>) -> Option<re
 }
 
 /// An unquoted `:` value is prose only when a space or tab and more text
-/// stay on the same line. A value that ends at `\n`, `\r`, or EOF is kept.
+/// stay on the same line. A value that ends at `\n`, `\r`, EOF, or a `#`
+/// comment is kept.
 fn prose_follows_on_line(text: &str, end: usize) -> bool {
     let bytes = text.as_bytes();
     let Some(&next) = bytes.get(end) else {
@@ -217,7 +218,7 @@ fn prose_follows_on_line(text: &str, end: usize) -> bool {
         .iter()
         .copied()
         .find(|byte| *byte != b' ' && *byte != b'\t')
-        .is_some_and(|byte| byte != b'\n' && byte != b'\r')
+        .is_some_and(|byte| byte != b'\n' && byte != b'\r' && byte != b'#')
 }
 
 fn alphabet_continues(text: &str, end: usize, label: &str) -> bool {
@@ -414,6 +415,23 @@ mod tests {
         assert_eq!(
             labels(&format!("{}{}{}", "password: ", line_password, "\r\n")),
             vec!["SECRET"]
+        );
+        let comment_colon = format!("{}{}{}", "password: ", line_password, "  # prod");
+        assert_eq!(labels(&comment_colon), vec!["SECRET"]);
+        let (redacted_comment, _) = redact_secrets(&comment_colon);
+        assert_eq!(redacted_comment, "password: <<SECRET_1>>  # prod");
+        let comment_eq = format!("{}{}{}", "pwd=", line_password, " # x");
+        assert_eq!(labels(&comment_eq), vec!["SECRET"]);
+        let (redacted_eq, _) = redact_secrets(&comment_eq);
+        assert_eq!(redacted_eq, "pwd=<<SECRET_1>> # x");
+        let quoted_hash = "ab # cd";
+        let quoted = format!("{}{}{}", "password: \"", quoted_hash, "\"");
+        assert_eq!(labels(&quoted), vec!["SECRET"]);
+        let (redacted_quoted, mapping) = redact_secrets(&quoted);
+        assert_eq!(redacted_quoted, "password: \"<<SECRET_1>>\"");
+        assert_eq!(
+            mapping.get("<<SECRET_1>>").map(String::as_str),
+            Some(quoted_hash)
         );
         let google_dash = format!("{}{}{}", "AIza", "A".repeat(34), "-");
         assert_eq!(labels(&format!("{google_dash} ")), vec!["GOOGLE_KEY"]);
