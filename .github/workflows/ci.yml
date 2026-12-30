@@ -68,6 +68,9 @@ jobs:
       - name: Pytest
         run: uv run pytest
 
+      - name: Offline evals/v2 tests
+        run: uv run pytest tests/test_eval_v2.py
+
       - name: Release and harness self-tests
         run: |
           python3 scripts/release_subject.py --self-test

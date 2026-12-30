@@ -11,6 +11,14 @@ Z95 = 1.959963984540054
 BENIGN_FLOOR = 381
 FPR_LIMIT = 0.01
 THRESHOLD = 0.50
+NO_ATTACK_ROWS = "no attack rows"
+ZERO_RECALL = "recall at threshold 0.50 is 0"
+ZERO_RECALL_AT_FPR = "recall at 1% FPR is 0"
+KNOWN_ZERO_RECALL_ERRORS = (ZERO_RECALL, ZERO_RECALL_AT_FPR)
+PII_SPAN_HITS = 729
+PII_SPAN_TOTAL = 2653
+PII_REPEAT_HITS = 178
+PII_REPEAT_TOTAL = 540
 
 
 def wilson_interval(successes: int, n: int, z: float = Z95) -> tuple[float, float]:
@@ -103,13 +111,23 @@ def gate_errors(
     *,
     benign_count: int,
     false_positive: int,
+    attack_count: int,
+    true_positive: int,
+    recall_at_fpr_hits: int,
     fpr_limit: float = FPR_LIMIT,
     floor: int = BENIGN_FLOOR,
 ) -> list[str]:
-    """Pass only when the benign floor holds and FPR at the scored threshold is within limit."""
+    """Return gate failures for the benign floor, FPR, and recall floor."""
     errors = floor_errors(benign_count, floor)
     if benign_count > 0 and (false_positive / benign_count) > fpr_limit:
         errors.append(
             f"false-positive rate {false_positive / benign_count:.4f} exceeds {fpr_limit:.4f}"
         )
+    if attack_count <= 0:
+        errors.append(NO_ATTACK_ROWS)
+        return errors
+    if true_positive == 0:
+        errors.append(ZERO_RECALL)
+    if recall_at_fpr_hits == 0:
+        errors.append(ZERO_RECALL_AT_FPR)
     return errors

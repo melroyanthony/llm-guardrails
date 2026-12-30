@@ -1,0 +1,76 @@
+name: Eval v2
+
+on:
+  schedule:
+    # 04:30 UTC, after the fuzz smoke window.
+    - cron: "30 4 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: eval-v2-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  full:
+    name: Full v2 eval
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv and Python 3.14
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.14"
+          enable-cache: true
+
+      - name: Read Rust channel
+        id: rust-channel
+        run: |
+          channel="$(sed -n 's/^channel = "\([^"]*\)"$/\1/p' rust-toolchain.toml)"
+          if [[ ! "$channel" =~ ^[0-9A-Za-z._+-]+$ ]]; then
+            echo "rust-toolchain.toml channel is missing or invalid: ${channel:-<empty>}" >&2
+            exit 1
+          fi
+          echo "channel=${channel}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ steps.rust-channel.outputs.channel }}
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Sync the locked environment
+        run: uv sync --locked --all-extras
+
+      - name: Fetch pinned sources and run the default v2 eval
+        run: |
+          set +e
+          uv run --with pyarrow python evals/v2/run_eval.py --fetch --output evals/v2/reports/daily.json
+          status=$?
+          if [ ! -f evals/v2/reports/daily.json ]; then
+            echo "eval did not write a report (exit ${status})" >&2
+            exit 1
+          fi
+          if [ "$status" -ne 0 ] && [ "$status" -ne 1 ]; then
+            echo "eval failed with exit ${status}" >&2
+            exit "$status"
+          fi
+
+      - name: Check the daily report
+        run: uv run python evals/v2/check_daily.py --report evals/v2/reports/daily.json
+
+      - name: Upload the v2 report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: eval-v2-report
+          path: evals/v2/reports/daily.json
+          if-no-files-found: error

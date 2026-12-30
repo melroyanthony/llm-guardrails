@@ -1,6 +1,6 @@
 # evals/v2
 
-This set scores the shipped regex injection detector, and optionally a pinned ONNX classifier, on public agent benchmarks. It does not replace `evals/v1/`. The v1 files stay frozen.
+This set scores the shipped regex injection detector, and optionally a pinned ONNX classifier, on public agent benchmarks. Injection scoring is experimental. It does not replace `evals/v1/`. The v1 files stay frozen.
 
 ## What is scored
 
@@ -19,10 +19,12 @@ BIPIA TableQA and CodeQA contexts are CC BY-SA 4.0 and are not fetched. BIPIA We
 
 - At least 381 benign rows. With 0 false positives, the 95% Wilson upper bound is then below 1%.
 - Pass only when the false-positive rate at threshold `0.50` is at most 1%.
+- Fail when there are no attack rows, when recall at threshold `0.50` is 0, or when recall at 1% FPR is 0.
 - The report includes recall at 1% FPR and 95% Wilson intervals for FPR and recall.
 - `python evals/v2/run_eval.py` exits non-zero when a gate fails.
+- The committed [`reports/report.json`](reports/report.json) records the fresh default run. Regex false-positive rate is 2/898. Recall at 1% FPR is 0/445. PII-TRACE span recall is 729/2653. Repeat-mention recall is 178/540. The ONNX model rows are earlier measurements.
 
-`tests/test_eval_v2.py` checks the Wilson math, the floor, the pass/fail gate, undefined precision when nothing is predicted, occurrence-2+ repeat mentions, the repeat-mention fixture, and that the frozen v1 digests still match. It does not download the public sets.
+`tests/test_eval_v2.py` checks the Wilson math, the floor, the pass/fail gate, the recall floor, undefined precision when nothing is predicted, occurrence-2+ repeat mentions, the repeat-mention fixture, and that the frozen v1 digests still match. It does not download the public sets. Pull requests run those offline tests. A daily workflow fetches the pinned sources, runs the full default eval including PII-TRACE, and uploads the report. That workflow may warn only for the known default zero-recall result.
 
 ## Models
 

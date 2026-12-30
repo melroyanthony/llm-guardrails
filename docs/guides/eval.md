@@ -40,7 +40,7 @@ A second injection pass matches whitespace-stripped text against whitespace-stri
 
 `scripts/eval_guards.py --check evals/v1/baseline.json` fails only when precision or recall falls more than `0.0001` below the baseline.
 
-`evals/v2/` is a separate public-benchmark harness. It fetches pinned AgentDojo, BIPIA, τ-bench, and PII-TRACE revisions, requires at least 381 benign rows, and reports recall at 1% FPR with 95% Wilson intervals. It does not change the v1 gate. See [evals/v2/README.md](https://github.com/melroyanthony/llm-guardrails/blob/main/evals/v2/README.md).
+`evals/v2/` is a separate public-benchmark harness. Injection scoring is experimental. The harness fetches pinned AgentDojo, BIPIA, τ-bench, and PII-TRACE revisions, requires at least 381 benign rows, and reports recall at 1% FPR with 95% Wilson intervals. The default regex detector currently fails the recall floor: recall at 1% FPR is 0/445, and the false-positive rate is 2/898. PII-TRACE span recall is 729/2653. Repeat-mention recall is 178/540. It does not change the v1 gate. See [evals/v2/README.md](https://github.com/melroyanthony/llm-guardrails/blob/main/evals/v2/README.md) and [reports/report.json](https://github.com/melroyanthony/llm-guardrails/blob/main/evals/v2/reports/report.json).
 
 `evals/v1/pii_ner.jsonl` is a separate report-only set of bare person names and hard benigns. It is not mixed into the gated `pii` rates. The default regex redactor misses those bare names. `PIIRedactor(use_ml=True, model_path=...)` maps only `PER` onto `NAME` and does not require a context word.
 
