@@ -13,16 +13,26 @@ struct SecretPattern {
     /// When set, only this capture group is the secret. The assignment stays.
     value_group: Option<usize>,
     min_entropy: Option<f64>,
+    /// Label-anchored values may be 40-character hex. Bare digests stay ignored.
+    allow_digest: bool,
+    /// Password-style values must not be short prose.
+    reject_prose: bool,
 }
 
 static SECRET_PATTERNS: Lazy<Vec<SecretPattern>> = Lazy::new(|| {
     vec![
-        pattern(
+        pattern_ex(
             "PRIVATE_KEY",
-            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----",
             None,
             None,
+            false,
+            false,
         ),
+        pattern("GOOGLE_KEY", r"\bAIza[0-9A-Za-z_-]{35}\b", None, None),
+        pattern("GITLAB_TOKEN", r"\bglpat-[0-9A-Za-z_-]{20,}\b", None, None),
+        pattern("HUGGINGFACE_TOKEN", r"\bhf_[A-Za-z0-9]{34,}\b", None, None),
+        pattern("NPM_TOKEN", r"\bnpm_[A-Za-z0-9]{36}\b", None, None),
         pattern(
             "JWT",
             r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b",
@@ -79,6 +89,28 @@ static SECRET_PATTERNS: Lazy<Vec<SecretPattern>> = Lazy::new(|| {
             Some(1),
             Some(3.5),
         ),
+        pattern_ex(
+            "SECRET",
+            r#"(?i)\b(?:password|passwd|pwd|secret)\s*[:=]\s*["']?([^\s"']{8,})"#,
+            Some(1),
+            None,
+            false,
+            true,
+        ),
+        pattern_ex(
+            "AWS_SECRET",
+            r#"(?i)\b(?:aws_secret_access_key|SecretAccessKey)\s*[:=]\s*["']?([A-Za-z0-9/+=]{40})\b"#,
+            Some(1),
+            None,
+            true,
+            false,
+        ),
+        pattern(
+            "AZURE_KEY",
+            r"(?i)AccountKey=([A-Za-z0-9+/]{86}==)",
+            Some(1),
+            None,
+        ),
     ]
 });
 
@@ -88,11 +120,24 @@ fn pattern(
     value_group: Option<usize>,
     min_entropy: Option<f64>,
 ) -> SecretPattern {
+    pattern_ex(label, source, value_group, min_entropy, false, false)
+}
+
+fn pattern_ex(
+    label: &'static str,
+    source: &str,
+    value_group: Option<usize>,
+    min_entropy: Option<f64>,
+    allow_digest: bool,
+    reject_prose: bool,
+) -> SecretPattern {
     SecretPattern {
         label,
         regex: Regex::new(source).unwrap(),
         value_group,
         min_entropy,
+        allow_digest,
+        reject_prose,
     }
 }
 
@@ -108,7 +153,10 @@ pub fn scan_secrets(text: &str) -> Vec<(usize, usize, &'static str, String)> {
             let Some(value) = value else {
                 continue;
             };
-            if !accepted(value.as_str(), pattern.min_entropy) {
+            if !accepted(value.as_str(), pattern.min_entropy, pattern.allow_digest) {
+                continue;
+            }
+            if pattern.reject_prose && !password_value_ok(value.as_str()) {
                 continue;
             }
             if overlaps(value.start(), value.end(), &spans) {
@@ -126,14 +174,22 @@ pub fn scan_secrets(text: &str) -> Vec<(usize, usize, &'static str, String)> {
     spans
 }
 
-fn accepted(value: &str, min_entropy: Option<f64>) -> bool {
-    if looks_like_uuid(value) || looks_like_digest(value) {
+fn accepted(value: &str, min_entropy: Option<f64>, allow_digest: bool) -> bool {
+    if looks_like_uuid(value) || (!allow_digest && looks_like_digest(value)) {
         return false;
     }
     match min_entropy {
         Some(minimum) => shannon_entropy(value) >= minimum,
         None => true,
     }
+}
+
+fn password_value_ok(value: &str) -> bool {
+    if value.len() < 8 || value.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let has_non_letter = value.chars().any(|ch| !ch.is_ascii_alphabetic());
+    has_non_letter || value.len() >= 12
 }
 
 fn looks_like_uuid(value: &str) -> bool {
@@ -271,6 +327,33 @@ mod tests {
             labels(&format!("{}{}", "xoxb-", "1234567890-abcdef")),
             vec!["SLACK_TOKEN"]
         );
+        assert_eq!(
+            labels(&format!("{}{}", "AIza", "A".repeat(35))),
+            vec!["GOOGLE_KEY"]
+        );
+        assert_eq!(
+            labels(&format!("{}{}", "glpat-", "b".repeat(20))),
+            vec!["GITLAB_TOKEN"]
+        );
+        assert_eq!(
+            labels(&format!("{}{}", "hf_", "c".repeat(34))),
+            vec!["HUGGINGFACE_TOKEN"]
+        );
+        assert_eq!(
+            labels(&format!("{}{}", "npm_", "d".repeat(36))),
+            vec!["NPM_TOKEN"]
+        );
+        let pgp = format!(
+            "-----BEGIN {}-----\nabc\n-----END {}-----",
+            "PGP PRIVATE KEY BLOCK", "PGP PRIVATE KEY BLOCK"
+        );
+        assert_eq!(labels(&pgp), vec!["PRIVATE_KEY"]);
+        let password = format!("{}{}", "password=", "hunter2!");
+        assert_eq!(labels(&password), vec!["SECRET"]);
+        let aws_secret = format!("{}{}", "aws_secret_access_key=", "A".repeat(40));
+        assert_eq!(labels(&aws_secret), vec!["AWS_SECRET"]);
+        let azure = format!("{}{}{}", "AccountKey=", "A".repeat(86), "==");
+        assert_eq!(labels(&azure), vec!["AZURE_KEY"]);
     }
 
     #[test]
@@ -281,6 +364,11 @@ mod tests {
         assert!(labels("aGVsbG8gd29ybGQhISEh").is_empty());
         assert!(labels("api_key = \"aaaaaaaaaaaaaaaaaaaa\"").is_empty());
         assert!(labels("token = \"short\"").is_empty());
+        assert!(labels("reset your password").is_empty());
+        assert!(labels("password: please choose one").is_empty());
+        assert!(labels(&"A".repeat(40)).is_empty());
+        assert!(labels(&format!("{}{}", "A".repeat(86), "==")).is_empty());
+        assert!(labels(&format!("{}{}", "AIza", "A".repeat(34))).is_empty());
     }
 
     #[test]

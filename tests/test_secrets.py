@@ -126,3 +126,79 @@ def test_redact_secrets_replaces_the_aws_key():
     redacted, mapping = redact_secrets(f"key {AWS_KEY}")
     assert AWS_KEY not in redacted
     assert mapping["<<AWS_KEY_1>>"] == AWS_KEY
+
+
+GOOGLE_KEY = "AIza" + ("A" * 35)
+GITLAB_TOKEN = "glpat-" + ("b" * 20)
+HF_TOKEN = "hf_" + ("c" * 34)
+NPM_TOKEN = "npm_" + ("d" * 36)
+PGP_BLOCK = (
+    "-----BEGIN "
+    + "PGP PRIVATE KEY BLOCK-----\n"
+    + ("A" * 40)
+    + "\n-----END "
+    + "PGP PRIVATE KEY BLOCK-----"
+)
+PASSWORD_VALUE = "hunt" + "er2!"
+AWS_SECRET = "A" * 40
+AZURE_KEY = ("A" * 86) + "=="
+SHA1 = "356a192b7913b04c54574d18c28d46e6395428ab"
+BASE64 = "aGVsbG8gd29ybGQhISEh"
+
+
+def test_new_secret_formats_are_detected_and_prose_is_not():
+    positives = {
+        "GOOGLE_KEY": GOOGLE_KEY,
+        "GITLAB_TOKEN": GITLAB_TOKEN,
+        "HUGGINGFACE_TOKEN": HF_TOKEN,
+        "NPM_TOKEN": NPM_TOKEN,
+        "PRIVATE_KEY": PGP_BLOCK,
+        "SECRET": f"password={PASSWORD_VALUE}",
+        "AWS_SECRET": f"aws_secret_access_key={AWS_SECRET}",
+        "AZURE_KEY": f"AccountKey={AZURE_KEY}",
+    }
+    for label, text in positives.items():
+        labels = {found for _start, _end, found, _matched in scan_secrets(text)}
+        assert label in labels, text
+    redacted, _mapping = redact_secrets(f"password={PASSWORD_VALUE}")
+    assert redacted == "password=<<SECRET_1>>"
+    for trap in [
+        "reset your password",
+        "password: please choose one",
+        AWS_SECRET,
+        AZURE_KEY,
+        "AIza" + ("A" * 34),
+        f"{SHA1} {BASE64}",
+    ]:
+        assert scan_secrets(trap) == [], trap
+    mixed = f"{GOOGLE_KEY} {SHA1} {BASE64}"
+    labels = {found for _start, _end, found, _matched in scan_secrets(mixed)}
+    assert labels == {"GOOGLE_KEY"}
+
+
+def _secret_chunks_match_post_process(text: str, raw: str) -> None:
+    pipeline = GuardrailsPipeline(redact_output=True)
+    expected = pipeline.post_process(text).final_text
+    assert raw not in expected
+    for cut in range(1, len(text)):
+        events = list(pipeline.stream_output([text[:cut], text[cut:]]))
+        assert events[-1].text == expected
+        for event in events:
+            assert raw not in event.text
+            for result in event.results:
+                assert raw not in result.text
+
+
+def test_new_secret_formats_match_post_process_at_every_split():
+    cases = [
+        (f"key {GOOGLE_KEY}", GOOGLE_KEY),
+        (f"key {GITLAB_TOKEN}", GITLAB_TOKEN),
+        (f"key {HF_TOKEN}", HF_TOKEN),
+        (f"key {NPM_TOKEN}", NPM_TOKEN),
+        (PGP_BLOCK, "BEGIN PGP PRIVATE KEY BLOCK"),
+        (f"password={PASSWORD_VALUE}", PASSWORD_VALUE),
+        (f"AWS_SECRET_ACCESS_KEY={AWS_SECRET}", AWS_SECRET),
+        (f"DefaultEndpointsProtocol=https;AccountKey={AZURE_KEY}", AZURE_KEY),
+    ]
+    for text, raw in cases:
+        _secret_chunks_match_post_process(text, raw)
