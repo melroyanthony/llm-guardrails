@@ -172,6 +172,9 @@ def test_new_secret_formats_are_detected_and_prose_is_not():
         "SECRET_JSON": '"password": "x1"',
         "SECRET_YAML": "db:\n  password: " + ("hunt" + "er2") + "\n  user: app",
         "SECRET_CRLF": "password: " + ("hunt" + "er2") + "\r\n",
+        "SECRET_COMMENT": "password: " + ("hunt" + "er2") + "  # prod",
+        "SECRET_PWD_COMMENT": "pwd=" + ("hunt" + "er2") + " # x",
+        "SECRET_QUOTED_HASH": 'password: "' + ("ab #" + " cd") + '"',
     }.items():
         labels = {found for _start, _end, found, _matched in scan_secrets(text)}
         expect = "AWS_SECRET" if label.startswith("AWS_SECRET") else label
@@ -183,6 +186,21 @@ def test_new_secret_formats_are_detected_and_prose_is_not():
         assert label in labels, text
     redacted, _mapping = redact_secrets(f"password={PASSWORD_VALUE}")
     assert redacted == "password=<<SECRET_1>>"
+    comment_value = "hunt" + "er2"
+    comment_text = "password: " + comment_value + "  # prod"
+    comment_redacted, comment_mapping = redact_secrets(comment_text)
+    assert comment_redacted == "password: <<SECRET_1>>  # prod"
+    assert comment_mapping["<<SECRET_1>>"] == comment_value
+    eq_comment = "pwd=" + comment_value + " # x"
+    eq_redacted, eq_mapping = redact_secrets(eq_comment)
+    assert eq_redacted == "pwd=<<SECRET_1>> # x"
+    assert eq_mapping["<<SECRET_1>>"] == comment_value
+    quoted_hash = "ab #" + " cd"
+    quoted_text = 'password: "' + quoted_hash + '"'
+    quoted_redacted, quoted_mapping = redact_secrets(quoted_text)
+    assert quoted_redacted == 'password: "<<SECRET_1>>"'
+    assert quoted_mapping["<<SECRET_1>>"] == quoted_hash
+    assert "# cd" not in quoted_redacted
     for trap in [
         "reset your password",
         "password: please choose one",
@@ -223,6 +241,9 @@ def test_new_secret_formats_match_post_process_at_every_split():
         ('"password": "x1"', "x1"),
         ("db:\n  password: " + ("hunt" + "er2") + "\n  user: app", "hunt" + "er2"),
         ("password: " + ("hunt" + "er2") + "\r\n", "hunt" + "er2"),
+        ("password: " + ("hunt" + "er2") + "  # prod", "hunt" + "er2"),
+        ("pwd=" + ("hunt" + "er2") + " # x", "hunt" + "er2"),
+        ('password: "' + ("ab #" + " cd") + '"', "ab #" + " cd"),
         (f"AWS_SECRET_ACCESS_KEY={AWS_SECRET}", AWS_SECRET),
         (f'"SecretAccessKey": "{AWS_SECRET}"', AWS_SECRET),
         (f"'aws_secret_access_key': '{AWS_SECRET}'", AWS_SECRET),

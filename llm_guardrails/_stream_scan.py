@@ -185,6 +185,7 @@ _COMMON_OPEN_SUFFIXES = (
     re.compile(r"hf_[A-Za-z0-9]*$"),
     re.compile(r"npm_[A-Za-z0-9]*$"),
     re.compile(r"(?i)\b(?:password|passwd|pwd|secret)[\"']?\s*[:=]\s*[\"']?[^\s\"']*$"),
+    re.compile(r"""(?i)\b(?:password|passwd|pwd|secret)["']?\s*[:=]\s*(["'])(?:(?!\1).)*$"""),
     re.compile(
         r"(?i)\b(?:aws_secret_access_key|SecretAccessKey)[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9/+=]*$"
     ),
