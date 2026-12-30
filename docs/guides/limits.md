@@ -16,6 +16,7 @@ Ferroguard is a library of heuristics. Use it as one check in your own system.
 - Restore leaves a placeholder unrestored inside a URL, including a URL that contains `)` or `]`, a Markdown reference destination on the next line, and a `<script>` or `<style>` body. An unclosed `<script>` or `<style>` keeps every later placeholder unrestored. Prose after a closed Markdown link or a parenthesised URL still restores.
 - Any `<script` or `<style` in prose, for example "wrap it in a <script> tag, then email <<EMAIL_1>>", leaves every later placeholder unrestored to EOF, because unclosed tags fail closed.
 - Secret scanning covers prefixed tokens and labelled assignments. A bare 40-character AWS secret access key is not covered. A bare 88-character Azure storage account key is not covered. Those values are redacted only next to `aws_secret_access_key`, `AWS_SECRET_ACCESS_KEY`, `SecretAccessKey`, or `AccountKey=`.
+- The `pwd` key also matches the shell variable, so an env dump such as `PWD=/home/app` has the path redacted. That over-redaction follows from the key list.
 
 ## HTTP demo
 

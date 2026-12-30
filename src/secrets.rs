@@ -197,14 +197,27 @@ fn password_capture<'a>(text: &'a str, found: &regex::Captures<'a>) -> Option<re
         return None;
     }
     let delimiter = found.get(1)?.as_str();
-    let followed_by_space = text
-        .as_bytes()
-        .get(value.end())
-        .is_some_and(u8::is_ascii_whitespace);
-    if delimiter == ":" && followed_by_space {
+    if delimiter == ":" && prose_follows_on_line(text, value.end()) {
         return None;
     }
     Some(value)
+}
+
+/// An unquoted `:` value is prose only when a space or tab and more text
+/// stay on the same line. A value that ends at `\n`, `\r`, or EOF is kept.
+fn prose_follows_on_line(text: &str, end: usize) -> bool {
+    let bytes = text.as_bytes();
+    let Some(&next) = bytes.get(end) else {
+        return false;
+    };
+    if next != b' ' && next != b'\t' {
+        return false;
+    }
+    bytes[end + 1..]
+        .iter()
+        .copied()
+        .find(|byte| *byte != b' ' && *byte != b'\t')
+        .is_some_and(|byte| byte != b'\n' && byte != b'\r')
 }
 
 fn alphabet_continues(text: &str, end: usize, label: &str) -> bool {
@@ -388,6 +401,18 @@ mod tests {
         assert_eq!(labels(&format!("{}{}", "pwd=", "hunter2")), vec!["SECRET"]);
         assert_eq!(
             labels(&format!("{}{}{}", "\"password\": \"", "x1", "\"")),
+            vec!["SECRET"]
+        );
+        let line_password = "hunt".to_string() + "er2";
+        assert_eq!(
+            labels(&format!(
+                "{}{}{}",
+                "db:\n  password: ", line_password, "\n  user: app"
+            )),
+            vec!["SECRET"]
+        );
+        assert_eq!(
+            labels(&format!("{}{}{}", "password: ", line_password, "\r\n")),
             vec!["SECRET"]
         );
         let google_dash = format!("{}{}{}", "AIza", "A".repeat(34), "-");

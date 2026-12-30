@@ -170,6 +170,8 @@ def test_new_secret_formats_are_detected_and_prose_is_not():
         "SECRET_EQ": "password=abc123",
         "SECRET_PWD": "pwd=hunter2",
         "SECRET_JSON": '"password": "x1"',
+        "SECRET_YAML": "db:\n  password: " + ("hunt" + "er2") + "\n  user: app",
+        "SECRET_CRLF": "password: " + ("hunt" + "er2") + "\r\n",
     }.items():
         labels = {found for _start, _end, found, _matched in scan_secrets(text)}
         expect = "AWS_SECRET" if label.startswith("AWS_SECRET") else label
@@ -219,6 +221,8 @@ def test_new_secret_formats_match_post_process_at_every_split():
         ("password=abc123", "abc123"),
         ("pwd=hunter2", "hunter2"),
         ('"password": "x1"', "x1"),
+        ("db:\n  password: " + ("hunt" + "er2") + "\n  user: app", "hunt" + "er2"),
+        ("password: " + ("hunt" + "er2") + "\r\n", "hunt" + "er2"),
         (f"AWS_SECRET_ACCESS_KEY={AWS_SECRET}", AWS_SECRET),
         (f'"SecretAccessKey": "{AWS_SECRET}"', AWS_SECRET),
         (f"'aws_secret_access_key': '{AWS_SECRET}'", AWS_SECRET),
