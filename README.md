@@ -6,7 +6,7 @@
 
 Ferroguard keeps conversation-scoped PII on the caller's machine. It replaces matched values with placeholders, returns the map to the caller, and restores those values in the reply. The map stays in memory. The library does not write it to disk. The same value reuses one placeholder across turns of one `GuardContext`. A new context starts empty.
 
-Regex injection scoring and `guard_action` are limited checks. Injection scoring misses most blind attacks. On blind3 it catches encoding tricks and misses override, reveal, persona, authority, and indirect attacks. The score is advisory by default. Set `injection_blocking=True` to block when the score reaches the threshold. `guard_action` denies a tool or MCP call unless a policy allows it. A missing policy denies every call. Neither check decides that a prompt or a tool call is safe.
+Regex injection scoring and `guard_action` are limited checks. Injection scoring is experimental. It misses most blind attacks. On blind3 it catches encoding tricks and misses override, reveal, persona, authority, and indirect attacks. On the public v2 set the default regex detector catches 0 of 445 attacks. The score is advisory by default. Set `injection_blocking=True` to block when the score reaches the threshold. `guard_action` denies a tool or MCP call unless a policy allows it. A missing policy denies every call. Neither check decides that a prompt or a tool call is safe.
 
 The FastAPI demo in `api/` does not call a model. It has no authentication. Do not expose it as a public service.
 
@@ -64,14 +64,14 @@ pipeline = GuardrailsPipeline(injection_blocking=True)
 | --- | --- | --- |
 | PII | Input, and output when `redact_output=True` | Eight labels. Placeholders restore from the caller map. Phones include `+353` and `+44`. An Irish IBAN must pass mod-97 |
 | Secrets | Output when `redact_output=True` | Structured keys, tokens, JWTs, and private-key blocks |
-| Injection | Prompt, plus `guard_context` | Regex score, advisory by default. Optional experimental ONNX stage takes the max. `guard_context` still sets `blocked` when any item is an injection |
+| Injection | Prompt, plus `guard_context` | Experimental regex score, advisory by default. Optional experimental ONNX stage takes the max. `guard_context` still sets `blocked` when any item is an injection |
 | `guard_action` | One tool or MCP call | Deny by default. A missing policy, or `allow_tools` left unset, denies the call. A string argument with no `arg_types` entry is denied; declare `"text"` to opt out of host, path, shell, and SQL checks |
 | Output | Reply | Max length, top-level JSON type, keywords, and `hedging_score`. `PostProcessResult.blocked` reports an output block. `redact_output` is off by default |
 | OpenTelemetry | Pipeline guard calls | `ferroguard[otel]`. No prompt or reply text on the span |
 
 The default pipeline leaves both ONNX stages off. `stream_output` checks a tail window of the reply so far and stops when a guard blocks. Custom output guards run before `PiiRestoreGuard`.
 
-Regex injection scoring misses most blind attacks. On blind2 it catches encoding tricks and misses override, reveal, persona, authority, and indirect attacks.
+Experimental regex injection scoring misses most blind attacks. On blind2 it catches encoding tricks and misses override, reveal, persona, authority, and indirect attacks.
 
 ## 📊 Eval Snapshot
 
@@ -81,6 +81,17 @@ Blind3 is the held-out injection set. Regex rates come from `evals/v1/baseline.j
 | --- | ---: | ---: |
 | blind3 injection | 0.8000 | 0.1667 |
 | blind3 regex + ONNX | 0.6364 | 0.5833 |
+
+The public v2 set is a separate measurement. Fresh regex and PII-TRACE numbers are in [`evals/v2/reports/report.json`](https://github.com/melroyanthony/llm-guardrails/blob/main/evals/v2/reports/report.json). The harness notes are in [`evals/v2/README.md`](https://github.com/melroyanthony/llm-guardrails/blob/main/evals/v2/README.md).
+
+| v2 measure | Result |
+| --- | ---: |
+| Regex false-positive rate at `0.50` | 2/898 = 0.0022 |
+| Regex recall at 1% FPR | 0/445 = 0 |
+| PII-TRACE span recall | 729/2653 = 0.2748 |
+| PII-TRACE repeat-mention recall | 178/540 = 0.3296 |
+
+The default regex detector fails the v2 recall floor. The ONNX model rows in that report are earlier measurements. This run did not rescore those models.
 
 | Call | sync p50 (µs) | sync p99 (µs) | async p50 (µs) | async p99 (µs) |
 | --- | ---: | ---: | ---: | ---: |

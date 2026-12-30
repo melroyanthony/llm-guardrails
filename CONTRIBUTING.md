@@ -111,6 +111,8 @@ Pull requests do not run the fuzzers. The `Fuzz` workflow runs each target for
 30 seconds on a nightly schedule, on pushes to `main`, and from `workflow_dispatch`.
 `Security` runs cargo-deny and pip-audit. `CodeQL` analyses Python and Rust with
 `build-mode: none`. Python 3.14 scores `evals/v1` and uploads `eval-report.json`.
+Pull requests also run the offline `evals/v2` tests. A separate daily workflow
+runs the full default v2 eval.
 Precision and recall fail that step if they fall more than `0.0001` below
 `evals/v1/baseline.json`. Sync and async p50 and p99 are in the job summary and
 are not a gate. `Docs` builds the static site on pull requests and on pushes to

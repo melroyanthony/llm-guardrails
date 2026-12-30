@@ -7,7 +7,7 @@ hide:
 
 Ferroguard redacts PII into placeholders, returns the map to the caller, and restores those values in the reply. The same value reuses one placeholder across turns of one conversation. The checks run locally. The library does not call a model.
 
-Regex injection scoring is advisory by default. It misses most blind attacks. `guard_action` denies a tool or MCP call unless a policy allows it. Neither check decides that a prompt or a call is safe.
+Regex injection scoring is experimental and advisory by default. It misses most blind attacks. `guard_action` denies a tool or MCP call unless a policy allows it. Neither check decides that a prompt or a call is safe.
 
 ## Install
 

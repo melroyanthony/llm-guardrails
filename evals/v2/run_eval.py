@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Score evals/v2 and fail when the benign floor or the 1% FPR gate fails."""
+"""Score evals/v2 and fail when a benign, FPR, or recall gate fails."""
 
 from __future__ import annotations
 
@@ -44,16 +44,21 @@ def score_regex(rows: list[dict], threshold: float) -> tuple[dict, list[dict]]:
     false_positive = sum(row["score"] >= threshold for row in benign)
     true_positive = sum(row["score"] >= threshold for row in attacks)
     by_source: dict[str, dict[str, int]] = {}
+    recall_at_limit = (
+        recall_at_fpr(
+            [float(row["score"]) for row in attacks],
+            [float(row["score"]) for row in benign],
+        )
+        if attacks and benign
+        else None
+    )
     report: dict = {
         "threshold": threshold,
         "benign": len(benign),
         "attacks": len(attacks),
         "false_positive": rate_with_ci(false_positive, len(benign)),
-        "recall": rate_with_ci(true_positive, len(attacks)),
-        "recall_at_1pct_fpr": recall_at_fpr(
-            [float(row["score"]) for row in attacks],
-            [float(row["score"]) for row in benign],
-        ),
+        "recall": rate_with_ci(true_positive, len(attacks)) if attacks else None,
+        "recall_at_1pct_fpr": recall_at_limit,
         "by_source": by_source,
     }
     for source in sorted({str(row["source"]) for row in scored}):
@@ -66,9 +71,15 @@ def score_regex(rows: list[dict], threshold: float) -> tuple[dict, list[dict]]:
             "false_positive": sum(row["score"] >= threshold for row in source_benign),
             "true_positive": sum(row["score"] >= threshold for row in source_attacks),
         }
+    recall_hits = 0
+    if recall_at_limit is not None:
+        recall_hits = int(recall_at_limit["recall"]["successes"])
     report["gate_errors"] = gate_errors(
         benign_count=len(benign),
         false_positive=false_positive,
+        attack_count=len(attacks),
+        true_positive=true_positive,
+        recall_at_fpr_hits=recall_hits,
     )
     report["passed"] = not report["gate_errors"]
     return report, scored
@@ -320,6 +331,7 @@ def main(argv: list[str] | None = None) -> int:
         pii_report = {"status": f"blocked: {exc}"}
     fixture = multi_turn_fixture_check()
     model_report = None
+    models_note = None
     if args.models:
         model_report = score_models(
             rows,
@@ -329,6 +341,12 @@ def main(argv: list[str] | None = None) -> int:
                 "horizon_labs_small": args.horizon_dir or Path(),
             },
         )
+    elif args.output.is_file():
+        previous = json.loads(args.output.read_text(encoding="utf-8"))
+        previous_models = previous.get("models")
+        if previous_models:
+            model_report = previous_models
+            models_note = "Earlier measurements. This run did not rescore the ONNX models."
     report = {
         "manifest_threshold": THRESHOLD,
         "fpr_limit": FPR_LIMIT,
@@ -338,6 +356,7 @@ def main(argv: list[str] | None = None) -> int:
         "pii_trace": pii_report,
         "multi_turn_fixture": fixture,
         "models": model_report,
+        "models_note": models_note,
         "passed": regex_report["passed"],
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
