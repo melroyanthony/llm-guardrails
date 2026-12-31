@@ -28,6 +28,11 @@ updates:
       uv:
         patterns:
           - "*"
+    ignore:
+      # Remove when Python 3.11 support ends. numpy 2.5 needs Python 3.12+,
+      # and requires-python is >=3.11.
+      - dependency-name: "numpy"
+        versions: [">=2.5"]
 
   - package-ecosystem: docker
     directory: /
