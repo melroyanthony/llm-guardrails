@@ -59,6 +59,14 @@ python3 scripts/release_subject.py --self-test
 python3 scripts/release_publish.py --self-test
 python3 scripts/release_recover.py --self-test
 python3 scripts/release_sbom.py --self-test
+python3 scripts/check_agent_rules.py --self-test
+python3 scripts/check_agent_rules.py
+```
+
+Mutation testing is optional. It is not a CI gate:
+
+```bash
+cargo mutants --file src/pii_redactor.rs --file src/injection_detector.rs --file src/secrets.rs --timeout 30
 ```
 
 `uv sync --locked --all-extras` builds the extension and installs the `api`
@@ -95,6 +103,8 @@ just fmt
 - `cargo fmt --manifest-path fuzz/Cargo.toml --check`
 - `cargo clippy --all-targets -- -D warnings`
 - `cargo clippy --all-targets --no-default-features -- -D warnings`
+- `python3 scripts/check_agent_rules.py --self-test`
+- `python3 scripts/check_agent_rules.py`
 
 `just fmt` writes formatting with `uv run ruff format .` and `cargo fmt`.
 
