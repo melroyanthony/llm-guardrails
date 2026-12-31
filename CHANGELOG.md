@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+## [0.11.0](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.11.0) (2026-12-30)
+
+### Breaking changes
+
+* `guard_action` now limits a `command` argument to the bare names `date`, `echo`, `false`, `hostname`, `ls`, `printf`, `pwd`, `true`, `uname`, and `whoami`. A path-prefixed command is denied. A `sql` argument must be one `SELECT`, `EXPLAIN`, `SHOW`, or `DESCRIBE` statement. The policy has no switch that adds a command or a SQL verb. A caller that needs a wider check can declare that argument as `"text"` in `arg_types`. That skips the host, path, shell, and SQL checks. NUL bytes and secrets are still denied. (#204)
+
+### Bug Fixes
+
+* fix(injection): score raw input text so PII placeholders do not trip ML. Injection scores now use the raw input, so a caller that tuned a threshold may see different scores (#202)
+* fix(restore): keep placeholders in broken URLs and raw HTML (#206)
+
+### Security
+
+* fix(secrets): add prefixed and labelled secret formats (#208)
+* fix(secrets): end unquoted values at an inline comment (#210)
+
+### Tests
+
+* test(evals): add v2 recall floor and daily full eval (#212)
+
 ## [0.10.4](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.10.4) (2026-12-27)
 
 ### Documentation
