@@ -293,26 +293,45 @@ def test_private_key_hold_cap_redacts_without_leaking() -> None:
             assert "A" * 32 not in result.text
 
 
-def test_unclosed_private_key_hold_scales_linearly() -> None:
-    import time
-
+def test_unclosed_private_key_hold_scales_linearly(monkeypatch: pytest.MonkeyPatch) -> None:
     prefix = "-----BEGIN PRIVATE KEY-----\n"
     pipeline = GuardrailsPipeline(redact_output=True)
+    original_secrets = _stream_scan.scan_secrets
+    original_pii = _stream_scan.regex_spans
+    work = [0]
 
-    def elapsed(size: int) -> float:
+    def record_secrets(window: str) -> list[tuple[int, int, str, str]]:
+        work[0] += len(window)
+        return original_secrets(window)
+
+    def record_pii(
+        window: str,
+        allow: tuple[str, ...] | None = None,
+        deny: tuple[str, ...] | None = None,
+    ) -> list[tuple[int, int, str, str]]:
+        work[0] += len(window)
+        return original_pii(window, allow, deny)
+
+    monkeypatch.setattr(_stream_scan, "scan_secrets", record_secrets)
+    monkeypatch.setattr(_stream_scan, "regex_spans", record_pii)
+    scanned: dict[int, int] = {}
+
+    def measure(size: int) -> None:
         body = "A" * size
-        started = time.perf_counter()
+        work[0] = 0
         events = list(pipeline.stream_output([prefix, *body]))
-        duration = time.perf_counter() - started
+        scanned[size] = work[0]
         blob = "".join(event.chunk + event.text for event in events[:-1])
         assert "BEGIN PRIVATE KEY" not in blob
         assert events[-1].text == prefix + body
         assert len(prefix + body) < MAX_PRIVATE_KEY_HOLD
-        return duration
 
-    small = elapsed(4000)
-    large = elapsed(32000)
-    assert large < small * 16
+    for size in (4000, 8000, 16000, 32000):
+        measure(size)
+    assert scanned[4000] > 0
+    assert scanned[8000] <= 2.2 * scanned[4000]
+    assert scanned[16000] <= 2.2 * scanned[8000]
+    assert scanned[32000] <= 2.2 * scanned[16000]
 
 
 def test_tenth_secret_and_email_release_together_without_leaking() -> None:

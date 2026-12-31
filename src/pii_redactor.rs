@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::Ipv6Addr;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use once_cell::sync::Lazy;
 #[cfg(feature = "python")]
@@ -130,6 +131,7 @@ fn prefix_number(digits: &str, width: usize) -> Option<u32> {
 }
 
 fn issuer_accepts(digits: &str) -> bool {
+    note_card_scan_work(digits.len());
     let two = prefix_number(digits, 2);
     let three = prefix_number(digits, 3);
     let four = prefix_number(digits, 4);
@@ -155,8 +157,31 @@ fn is_word_char(ch: Option<char>) -> bool {
     ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
 }
 
+/// Bytes and candidate digits examined by the card matcher.
+/// Tests read this counter. Production matching does not depend on it.
+static CARD_SCAN_WORK: AtomicUsize = AtomicUsize::new(0);
+
+fn note_card_scan_work(amount: usize) {
+    CARD_SCAN_WORK.fetch_add(amount, Ordering::Relaxed);
+}
+
+/// Return the card-matcher work counted since the last reset.
+#[cfg(feature = "python")]
+#[pyfunction]
+pub fn pii_card_scan_work() -> usize {
+    CARD_SCAN_WORK.load(Ordering::Relaxed)
+}
+
+/// Reset the card-matcher work counter. Tests call this before a scan.
+#[cfg(feature = "python")]
+#[pyfunction]
+pub fn pii_card_scan_reset() {
+    CARD_SCAN_WORK.store(0, Ordering::Relaxed);
+}
+
 fn digit_groups(text: &str) -> Vec<(usize, usize)> {
     let bytes = text.as_bytes();
+    note_card_scan_work(bytes.len());
     let mut groups = Vec::new();
     let mut index = 0;
     while index < bytes.len() {
@@ -176,6 +201,7 @@ fn digit_groups(text: &str) -> Vec<(usize, usize)> {
 
 fn card_end(text: &str, groups: &[(usize, usize)]) -> Option<usize> {
     let &(start, first_end) = groups.first()?;
+    note_card_scan_work(first_end - start);
     if is_word_char(text[..start].chars().next_back()) {
         return None;
     }
@@ -249,6 +275,7 @@ fn credit_card_matches(text: &str) -> Vec<(usize, usize, String)> {
 }
 
 fn luhn_valid(value: &str) -> bool {
+    note_card_scan_work(value.len());
     let digits = digits_of(value);
     if !(13..=19).contains(&digits.len()) {
         return false;
