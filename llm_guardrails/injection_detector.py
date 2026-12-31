@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, Literal, get_args
+from typing import Any, Literal, cast, get_args
 
 from pydantic import BaseModel, ConfigDict, SerializerFunctionWrapHandler, model_serializer
 
@@ -54,7 +54,7 @@ class InjectionResult(BaseModel):
         data = handler(self)
         if isinstance(data, dict) and data.get("ml") is None:
             data.pop("ml", None)
-        return data
+        return cast(dict[str, Any], data)
 
 
 ContextSource = Literal["document", "tool", "mcp"]

@@ -7,7 +7,7 @@ description: Commit subjects, pull request shape, and direct releases from main.
 
 ## Commit subject
 
-`<emoji> <type>(<scope>): <lower-case imperative>`. Under 72 characters. No trailing period. The body says why. Footers are `Closes #N`, `Fixes #N`, `Refs #N`, or `BREAKING CHANGE:`. No `Co-authored-by` and no "Generated with" trailer.
+`<emoji> <type>(<scope>): <lower-case imperative>`. Under 72 characters. No trailing period. The body says why. Footers are `Closes #N`, `Fixes #N`, `Refs #N`, or `BREAKING CHANGE:`. No `Co-authored-by` and no "Generated with" trailer. CI checks the pull request title with `scripts/check_agent_rules.py`.
 
 Types and emoji are the table in `AGENTS.md` and `scripts/commit-types.json`. Extra emoji that keep the same type: 🔥 🚚 🚨 💚 🎉 🔖.
 
@@ -15,7 +15,7 @@ Types and emoji are the table in `AGENTS.md` and `scripts/commit-types.json`. Ex
 
 Title is the subject. One label from `feature`, `bug`, `refactor`, `upgrade`, `docs`, `internal`, `breaking`, `security`.
 
-Write the body in ASD-STE100 Simplified Technical English. Use active voice. Put one idea in each sentence. Keep each sentence at 20 words or fewer. Use the same term for the same thing.
+Write the body in ASD-STE100 Simplified Technical English. Use active voice. Put one idea in each sentence. Keep each sentence at 20 words or fewer. Use the same term for the same thing. CI checks that the five required headings are present.
 
 Body:
 

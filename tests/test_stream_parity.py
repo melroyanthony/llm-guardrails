@@ -8,7 +8,6 @@ import time
 
 import pytest
 
-from llm_guardrails import _stream_scan
 from llm_guardrails.pipeline import GuardrailsPipeline
 
 _SEED = 148
@@ -257,31 +256,42 @@ def test_random_differential_parity_covers_every_redactor_label(mode: str) -> No
 
 
 @pytest.mark.parametrize("mode", _MODES)
-def test_unbroken_runs_scale_linearly(mode: str) -> None:
+def test_unbroken_runs_scale_linearly(mode: str, scan_work: list[int]) -> None:
     pipeline = GuardrailsPipeline(redact_output=True)
+    work = scan_work
     timings: dict[int, float] = {}
+    scanned: dict[int, int] = {}
     for size in (1000, 4000, 8000, 16000):
         text = "a" * size
+        work[0] = 0
         started = time.perf_counter()
         events = list(pipeline.stream_output(_chunks(text, 4), mode=mode))
         timings[size] = time.perf_counter() - started
+        scanned[size] = work[0]
         assert events[-1].text == text
     assert timings[16000] < 2.5
-    assert timings[16000] < max(timings[1000], 0.01) * 40
-    assert timings[8000] < max(timings[1000], 0.01) * 24
+    assert scanned[4000] > 0
+    assert scanned[8000] <= 2.2 * scanned[4000]
+    assert scanned[16000] <= 2.2 * scanned[8000]
 
 
 @pytest.mark.parametrize("mode", _MODES)
-def test_ip_then_prose_releases_before_the_stream_ends(mode: str) -> None:
+def test_ip_then_prose_releases_before_the_stream_ends(mode: str, scan_work: list[int]) -> None:
     address = "192.0.2." + "1"
     pipeline = GuardrailsPipeline(redact_output=True)
+    work = scan_work
     timings: dict[int, float] = {}
+    scanned: dict[int, int] = {}
+    lengths: dict[int, int] = {}
     for repeats in (500, 4000):
         text = "Server " + address + " is up. " + ("ok, " * repeats)
         expected = pipeline.post_process(text).final_text
+        work[0] = 0
         started = time.perf_counter()
         events = list(pipeline.stream_output(_chunks(text, 4), mode=mode))
         timings[repeats] = time.perf_counter() - started
+        scanned[repeats] = work[0]
+        lengths[repeats] = len(text)
         blob = _blob(events)
         assert address not in blob
         assert address not in expected
@@ -290,44 +300,25 @@ def test_ip_then_prose_releases_before_the_stream_ends(mode: str) -> None:
         assert "<<OUTPUT_IP_ADDRESS_" in "".join(event.chunk for event in released)
         assert events[-1].text == expected
     assert timings[4000] < 5.0
-    assert timings[4000] < max(timings[500], 0.01) * 20
+    assert scanned[500] > 0
+    growth = lengths[4000] / lengths[500]
+    assert scanned[4000] <= scanned[500] * growth * 2.2
 
 
 @pytest.mark.parametrize("mode", _MODES)
-def test_openai_tokens_scale_linearly_without_leaking(
-    mode: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_openai_tokens_scale_linearly_without_leaking(mode: str, scan_work: list[int]) -> None:
     pipeline = GuardrailsPipeline(redact_output=True)
-    original_secrets = _stream_scan.scan_secrets
-    original_pii = _stream_scan.regex_spans
     timings: dict[int, float] = {}
     scanned: dict[int, int] = {}
     for size in (1000, 4000, 8000, 16000):
         token = _openai_token(size)
         text = "key " + token + " end"
         expected = pipeline.post_process(text).final_text
-        work = 0
-
-        def record_secrets(window: str) -> list[tuple[int, int, str, str]]:
-            nonlocal work
-            work += len(window)
-            return original_secrets(window)
-
-        def record_pii(
-            window: str,
-            allow: tuple[str, ...] | None = None,
-            deny: tuple[str, ...] | None = None,
-        ) -> list[tuple[int, int, str, str]]:
-            nonlocal work
-            work += len(window)
-            return original_pii(window, allow, deny)
-
-        monkeypatch.setattr(_stream_scan, "scan_secrets", record_secrets)
-        monkeypatch.setattr(_stream_scan, "regex_spans", record_pii)
+        scan_work[0] = 0
         started = time.perf_counter()
         events = list(pipeline.stream_output(_chunks(text, 4), mode=mode))
         timings[size] = time.perf_counter() - started
-        scanned[size] = work
+        scanned[size] = scan_work[0]
         blob = _blob(events)
         assert token not in blob
         assert token not in expected

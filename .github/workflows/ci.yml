@@ -78,6 +78,15 @@ jobs:
           python3 scripts/release_recover.py --self-test
           python3 scripts/release_sbom.py --self-test
           python3 scripts/test_guardrails.py
+          python3 scripts/check_agent_rules.py --self-test
+
+      - name: Agent rules
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_HEAD_REF: ${{ github.head_ref }}
+        run: python3 scripts/check_agent_rules.py
 
       - name: Eval guards
         if: matrix.python-version == '3.14'
