@@ -10,6 +10,8 @@ The cut is in token space, so original-string character offsets from
 
 from __future__ import annotations
 
+from typing import TypeVar
+
 MAX_LENGTH = 512
 WINDOW_STRIDE = 128
 WINDOW_BATCH = 4
@@ -52,7 +54,10 @@ def content_windows(
     return windows
 
 
-def batched(items: list, size: int) -> list[list]:
+T = TypeVar("T")
+
+
+def batched(items: list[T], size: int) -> list[list[T]]:
     """Split ``items`` into groups of at most ``size``."""
     if size < 1:
         raise ValueError("batch size must be >= 1")

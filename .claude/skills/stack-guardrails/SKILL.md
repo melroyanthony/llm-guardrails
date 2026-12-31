@@ -18,8 +18,8 @@ It warns on a hand edit of `uv.lock` or `pnpm-lock.yaml`. `Cargo.lock` is commit
 
 Python is 3.11 in CI and 3.14 in `.python-version`. Do not select a newer interpreter. Do not raise `requires-python`, the setup-uv `python-version`, or Ruff `target-version` past 3.14. Ruff's `target-version` is `py311`. Tooling is `uv`.
 
-Lint and format with `uv run ruff check .` and `uv run ruff format --check .`. Test with `uv run pytest`.
+Lint and format with `uv run ruff check .` and `uv run ruff format --check .`. Test with `uv run pytest`. CI runs those commands. `scripts/check_agent_rules.py` fails if CI drops them.
 
-Rust's bar is `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test`. The stable channel is `rust-toolchain.toml`. CI passes that channel into `dtolnay/rust-toolchain` because the action is pinned by commit SHA.
+Rust's bar is `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test`. The stable channel is `rust-toolchain.toml`. CI passes that channel into `dtolnay/rust-toolchain` because the action is pinned by commit SHA. The rule script pins `channel = "stable"`.
 
 There is no TypeScript app and no Node toolchain.

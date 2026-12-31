@@ -13,7 +13,9 @@ It does not call a model, and it does not read `.env-template`. The demo has
 no authentication. Do not treat it as a public service.
 
 Do not rename the import `llm_guardrails`. The PyPI distribution name is
-`ferroguard`. Do not publish a wheel from this tree; `release.yml` does that.
+`ferroguard`. `scripts/check_agent_rules.py` pins both names. Do not publish a
+wheel from this tree; `release.yml` does that. The same script fails if another
+workflow publishes.
 
 ## Core behaviours
 
@@ -24,8 +26,8 @@ Do not rename the import `llm_guardrails`. The PyPI distribution name is
 5. **Verification.** Build, typecheck, lint, and test before claiming done. Read the output. Say what ran and what did not. If a tool or fact is missing, say so. For a UI change, exercise the flow.
 6. **Security.** No secrets in code or logs. Validate inputs at boundaries.
 7. **Own the loop.** A coordinating session is done when the pull request is merged, the work is abandoned, or the human takes it back.
-8. **Commit subject.** `<emoji> <type>(<scope>): <lower-case imperative>`. Under 72 characters. No trailing period. The body says why. No `Co-authored-by` or `Generated with` trailer. Commit a meaningful unit when it is green.
-9. **Pull request.** The title uses that subject. One label: `feature`, `bug`, `refactor`, `upgrade`, `docs`, `internal`, `breaking`, or `security`. Link `Closes #N` when an issue exists. Write the body in ASD-STE100 Simplified Technical English. Use `## What`, `## Why`, `## Why now`, `## State changes`, and `## Testing`. Add a before/after Mermaid diagram when the change alters state, data or control flow, or a module or API boundary. Skip that diagram on docs, dependency bumps, and tiny fixes. The body shape is in `.claude/skills/git-workflow/SKILL.md`.
+8. **Commit subject.** `<emoji> <type>(<scope>): <lower-case imperative>`. Under 72 characters. No trailing period. The body says why. No `Co-authored-by` or `Generated with` trailer. Commit a meaningful unit when it is green. The local hook is `.claude/hooks/scripts/commit-style.py`. CI checks the pull request title with `scripts/check_agent_rules.py`.
+9. **Pull request.** The title uses that subject. One label: `feature`, `bug`, `refactor`, `upgrade`, `docs`, `internal`, `breaking`, or `security`. Link `Closes #N` when an issue exists. Write the body in ASD-STE100 Simplified Technical English. Use `## What`, `## Why`, `## Why now`, `## State changes`, and `## Testing`. CI checks those headings. CI does not re-run on the pull_request `edited` event, and a fix to only the pull request title or body needs a new push (an empty commit is fine) to be checked again. Add a before/after Mermaid diagram when the change alters state, data or control flow, or a module or API boundary. Skip that diagram on docs, dependency bumps, and tiny fixes. The body shape is in `.claude/skills/git-workflow/SKILL.md`.
 10. **Merge.** Required CI is green. The independent reviewer has confirmed the current full head SHA, or the lead has waived a hold on that SHA. A new push needs a new confirmation. When the human asks, use `gh pr merge <number> --squash --delete-branch`. The commit on `main` is the pull request title plus ` (#N)`. GitHub still allows merge commits and rebase, and it does not delete the head branch on its own.
 11. **Ask first** before merging, deleting, force-pushing, changing production config, or sending a message as someone else. Do not force-push a shared branch or skip hooks unless the human says so.
 12. **Hand off** symptoms, a repro, constraints, and done. Label a root-cause guess as a hypothesis. Do not start the next pipeline stage without the judge or the human. Prefer the simplest change that meets the requirement.
@@ -34,19 +36,19 @@ When an intent matches a skill under `.claude/skills/`, read that skill before a
 
 ## Library conventions
 
-- **Rust.** `cargo fmt` and `cargo clippy --all-targets -- -D warnings` must pass. Guard behaviour lives in `src/`. Fallible paths return `Result`. `Regex::new` inside a `Lazy` static may panic: a bad pattern is a programmer error. Do not add `unwrap` on caller input.
-- **Python.** Wrappers stay thin. Detection logic does not move back into `llm_guardrails/`. Tooling is `uv` only. Ruff lints and formats. `target-version` is `py311`. pytest and ruff are the default `dev` dependency group. The `api` extra is FastAPI. `uv sync --locked --all-extras` installs both. There is no `dev` extra.
-- **API.** `api/main.py` calls `GuardrailsPipeline`. It does not grow its own checks and it does not load environment variables. Per-caller PII-store limits use the socket client IP. `X-Forwarded-For` is ignored unless the peer is in the explicit trusted-proxy set.
+- **Rust.** CI runs `cargo fmt` and `cargo clippy --all-targets -- -D warnings`. Guard behaviour lives in `src/` (`scripts/check_agent_rules.py`). Fallible paths return `Result`. `Regex::new` inside a `Lazy` static may panic: a bad pattern is a programmer error. Do not add `unwrap` on caller input. The rule script allows production `unwrap`/`expect` only on `Regex::new`.
+- **Python.** Wrappers stay thin. Detection logic does not move back into `llm_guardrails/`. The rule script requires each guard wrapper to import `_core` and forbids `re.compile` in those wrappers. Tooling is `uv` only. Ruff lints and formats. `target-version` is `py311`. pytest and ruff are the default `dev` dependency group. The `api` extra is FastAPI. `uv sync --locked --all-extras` installs both. There is no `dev` extra. CI and `scripts/check_agent_rules.py` enforce that toolchain.
+- **API.** `api/main.py` calls `GuardrailsPipeline`. It does not grow its own checks and it does not load environment variables. `scripts/check_agent_rules.py` checks those two points. Per-caller PII-store limits use the socket client IP. `X-Forwarded-For` is ignored unless the peer is in the explicit trusted-proxy set. `tests/test_api.py` covers that.
 - **Release.** A releasable push to `main` opens a release pull request unless every releasable commit since the last tag is `docs`. Skip the PyPI release on a `docs:`-only pull request. The highest bump since the last tag wins. `chore(release)` does not bump again. The job commits `🔖 chore(release): vX.Y.Z` on `release/vX.Y.Z` and does not push `main`. A person squash-merges that pull request. That merge starts the workflow again, which tags the commit in the same run, builds the abi3 wheels and sdist, and publishes them to PyPI with trusted publishing. A tag push does not start that work: `GITHUB_TOKEN` would not trigger another workflow.
-- **Frozen eval set.** Do not edit `evals/v1/` (`blind2`, `blind3`, `cases.jsonl`, `manifest.json`, and the rest of that directory).
-- **PII restore.** `pii_restore` is a single pass. A restored value is not scanned again. Placeholders stay unrestored inside URLs, scheme-less links, Markdown links or images, and HTML attributes.
-- **Actions.** `guard_action` denies by default. A missing policy denies every call. `allow_tools=None` denies every tool unless `mcp_tools` lists that server and tool.
+- **Frozen eval set.** Do not edit `evals/v1/`. `scripts/check_agent_rules.py` pins every file digest in that directory.
+- **PII restore.** `pii_restore` is a single pass. A restored value is not scanned again. Placeholders stay unrestored inside URLs, scheme-less links, Markdown links or images, and HTML attributes. `tests/test_pii_restore.py` covers this.
+- **Actions.** `guard_action` denies by default. A missing policy denies every call. `allow_tools=None` denies every tool unless `mcp_tools` lists that server and tool. `tests/test_action_policy.py` covers this.
 - **Docs.** Keep `README.md`, `docs/`, and the Mermaid diagrams in sync with the code.
-- **Streams.** In streaming and completion tests, check `event.results[i].text` for raw secrets or PII. Checking only `event.chunk` or `event.text` is not enough.
-- **PII parity.** When changing PII or redaction rules, prove the fix through the public API (`post_process` and `stream_output`) with differential streaming-vs-`post_process` parity tests.
+- **Streams.** In streaming and completion tests, check `event.results[i].text` for raw secrets or PII. Checking only `event.chunk` or `event.text` is not enough. `scripts/check_agent_rules.py` requires `event.results` in the stream test files.
+- **PII parity.** When changing PII or redaction rules, prove the fix through the public API (`post_process` and `stream_output`) with differential streaming-vs-`post_process` parity tests. `tests/test_stream_parity.py` is that suite.
 - **Scale.** Assert scaling or perf regressions with deterministic work counters (scanned characters or scan calls), not single-sample wall-clock ratios on short baselines.
 - **Rebuild.** After a Rust or Python change, rebuild with `uv run --with maturin maturin develop`. Do not use `uv run maturin develop`. Then run the full `uv run pytest` suite. Do not run a hand-picked subset.
-- **Harness scripts.** When a change touches `scripts/` or `.github/workflows/`, run all five self-tests: `scripts/test_guardrails.py`, `scripts/release_subject.py --self-test`, `scripts/release_publish.py --self-test`, `scripts/release_recover.py --self-test`, and `scripts/release_sbom.py --self-test`.
+- **Harness scripts.** When a change touches `scripts/` or `.github/workflows/`, run the self-tests listed under Commands, including `scripts/check_agent_rules.py --self-test`. CI runs the same set.
 
 ## Delivery process
 
@@ -59,7 +61,7 @@ When an intent matches a skill under `.claude/skills/`, read that skill before a
 3. Squash-merge with the title `<emoji> type(scope): subject (#N)`, delete the branch, and let the release workflow cut the version. Merge only when the human asks.
 4. Escalate to Engineering Lead after 3 review rounds without confirmation, or on a disagreement. Only owner-only items go to the owner.
 
-**Dependencies.** Keep libraries and the Rust toolchain at the latest stable for the current month. Use one PR per ecosystem. Dependabot runs weekly and grouped. Python is pinned to 3.14 until EL/Melroy revisit at 3.15.1+; deps sweeps must not bump `requires-python`, `.python-version`, `python-version` for `astral-sh/setup-uv`, or Ruff `target-version` past 3.14. CI also runs 3.11.
+**Dependencies.** Keep libraries and the Rust toolchain at the latest stable for the current month. Use one PR per ecosystem. Dependabot runs weekly and grouped. Python is pinned to 3.14 until EL/Melroy revisit at 3.15.1+; deps sweeps must not bump `requires-python`, `.python-version`, `python-version` for `astral-sh/setup-uv`, or Ruff `target-version` past 3.14. CI also runs 3.11. `scripts/check_agent_rules.py` pins those interpreter values.
 
 ## Review
 
@@ -119,6 +121,14 @@ python3 scripts/release_subject.py --self-test
 python3 scripts/release_publish.py --self-test
 python3 scripts/release_recover.py --self-test
 python3 scripts/release_sbom.py --self-test
+python3 scripts/check_agent_rules.py --self-test
+python3 scripts/check_agent_rules.py
+```
+
+Mutation baseline, not a CI gate:
+
+```bash
+cargo mutants --file src/pii_redactor.rs --file src/injection_detector.rs --file src/secrets.rs --file src/output_validator.rs --file src/action_policy.rs --timeout 30
 ```
 
 ## Layout
@@ -141,6 +151,7 @@ second skill tree would make Cursor and Copilot list every skill twice.
 
 `.claude/skills/` holds the two skills this repo runs. `.cursor/skills/` and
 `.agents/skills/` are symlinks to those directories, not copies.
+`scripts/check_agent_rules.py` checks those symlinks.
 
 When you have a local checkout of the conf, refresh a review copy with:
 
@@ -152,7 +163,7 @@ That script copies the checkout into `.claude/upstream/` for review. It does not
 
 Known harness bugs this repo does not repeat:
 
-- Workflows live at `.github/workflows/`, not `solution/.github/workflows/`.
-- `uv.lock`, `Cargo.lock`, and `.claude/` are committed. They are not gitignored.
+- Workflows live at `.github/workflows/`, not `solution/.github/workflows/`. `scripts/check_agent_rules.py` checks that path.
+- `uv.lock`, `Cargo.lock`, and `.claude/` are committed. They are not gitignored. The same script checks that.
 - The release job pushes the version commit to `main` without force, then tags that commit. It does not rewrite a plugin manifest. The same run publishes the wheels to PyPI.
-- Claude settings do not pre-approve `curl`, `kubectl`, `helm`, or `terraform`.
+- Claude settings do not pre-approve `curl`, `kubectl`, `helm`, or `terraform`. `scripts/check_agent_rules.py` checks that.
