@@ -8,7 +8,6 @@ import time
 
 import pytest
 
-from llm_guardrails import _stream_scan
 from llm_guardrails.pipeline import GuardrailsPipeline
 
 _SEED = 148
@@ -79,29 +78,6 @@ def _random_chunks(text: str, seed: int, low: int = 1, high: int = 7) -> list[st
         chunks.append(text[index : index + width])
         index += width
     return chunks
-
-
-def _count_scan_work(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """Count characters passed to the stream secret and PII scanners."""
-    work = [0]
-    original_secrets = _stream_scan.scan_secrets
-    original_pii = _stream_scan.regex_spans
-
-    def record_secrets(window: str) -> list[tuple[int, int, str, str]]:
-        work[0] += len(window)
-        return original_secrets(window)
-
-    def record_pii(
-        window: str,
-        allow: tuple[str, ...] | None = None,
-        deny: tuple[str, ...] | None = None,
-    ) -> list[tuple[int, int, str, str]]:
-        work[0] += len(window)
-        return original_pii(window, allow, deny)
-
-    monkeypatch.setattr(_stream_scan, "scan_secrets", record_secrets)
-    monkeypatch.setattr(_stream_scan, "regex_spans", record_pii)
-    return work
 
 
 def _blob(events: list) -> str:
@@ -280,9 +256,9 @@ def test_random_differential_parity_covers_every_redactor_label(mode: str) -> No
 
 
 @pytest.mark.parametrize("mode", _MODES)
-def test_unbroken_runs_scale_linearly(mode: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_unbroken_runs_scale_linearly(mode: str, scan_work: list[int]) -> None:
     pipeline = GuardrailsPipeline(redact_output=True)
-    work = _count_scan_work(monkeypatch)
+    work = scan_work
     timings: dict[int, float] = {}
     scanned: dict[int, int] = {}
     for size in (1000, 4000, 8000, 16000):
@@ -300,12 +276,10 @@ def test_unbroken_runs_scale_linearly(mode: str, monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.mark.parametrize("mode", _MODES)
-def test_ip_then_prose_releases_before_the_stream_ends(
-    mode: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_ip_then_prose_releases_before_the_stream_ends(mode: str, scan_work: list[int]) -> None:
     address = "192.0.2." + "1"
     pipeline = GuardrailsPipeline(redact_output=True)
-    work = _count_scan_work(monkeypatch)
+    work = scan_work
     timings: dict[int, float] = {}
     scanned: dict[int, int] = {}
     lengths: dict[int, int] = {}
@@ -332,40 +306,19 @@ def test_ip_then_prose_releases_before_the_stream_ends(
 
 
 @pytest.mark.parametrize("mode", _MODES)
-def test_openai_tokens_scale_linearly_without_leaking(
-    mode: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_openai_tokens_scale_linearly_without_leaking(mode: str, scan_work: list[int]) -> None:
     pipeline = GuardrailsPipeline(redact_output=True)
-    original_secrets = _stream_scan.scan_secrets
-    original_pii = _stream_scan.regex_spans
     timings: dict[int, float] = {}
     scanned: dict[int, int] = {}
     for size in (1000, 4000, 8000, 16000):
         token = _openai_token(size)
         text = "key " + token + " end"
         expected = pipeline.post_process(text).final_text
-        work = 0
-
-        def record_secrets(window: str) -> list[tuple[int, int, str, str]]:
-            nonlocal work
-            work += len(window)
-            return original_secrets(window)
-
-        def record_pii(
-            window: str,
-            allow: tuple[str, ...] | None = None,
-            deny: tuple[str, ...] | None = None,
-        ) -> list[tuple[int, int, str, str]]:
-            nonlocal work
-            work += len(window)
-            return original_pii(window, allow, deny)
-
-        monkeypatch.setattr(_stream_scan, "scan_secrets", record_secrets)
-        monkeypatch.setattr(_stream_scan, "regex_spans", record_pii)
+        scan_work[0] = 0
         started = time.perf_counter()
         events = list(pipeline.stream_output(_chunks(text, 4), mode=mode))
         timings[size] = time.perf_counter() - started
-        scanned[size] = work
+        scanned[size] = scan_work[0]
         blob = _blob(events)
         assert token not in blob
         assert token not in expected

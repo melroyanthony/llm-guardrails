@@ -293,34 +293,16 @@ def test_private_key_hold_cap_redacts_without_leaking() -> None:
             assert "A" * 32 not in result.text
 
 
-def test_unclosed_private_key_hold_scales_linearly(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_unclosed_private_key_hold_scales_linearly(scan_work: list[int]) -> None:
     prefix = "-----BEGIN PRIVATE KEY-----\n"
     pipeline = GuardrailsPipeline(redact_output=True)
-    original_secrets = _stream_scan.scan_secrets
-    original_pii = _stream_scan.regex_spans
-    work = [0]
-
-    def record_secrets(window: str) -> list[tuple[int, int, str, str]]:
-        work[0] += len(window)
-        return original_secrets(window)
-
-    def record_pii(
-        window: str,
-        allow: tuple[str, ...] | None = None,
-        deny: tuple[str, ...] | None = None,
-    ) -> list[tuple[int, int, str, str]]:
-        work[0] += len(window)
-        return original_pii(window, allow, deny)
-
-    monkeypatch.setattr(_stream_scan, "scan_secrets", record_secrets)
-    monkeypatch.setattr(_stream_scan, "regex_spans", record_pii)
     scanned: dict[int, int] = {}
 
     def measure(size: int) -> None:
         body = "A" * size
-        work[0] = 0
+        scan_work[0] = 0
         events = list(pipeline.stream_output([prefix, *body]))
-        scanned[size] = work[0]
+        scanned[size] = scan_work[0]
         blob = "".join(event.chunk + event.text for event in events[:-1])
         assert "BEGIN PRIVATE KEY" not in blob
         assert events[-1].text == prefix + body

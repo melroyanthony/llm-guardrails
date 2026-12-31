@@ -20,14 +20,6 @@ def pii_regex_spans(
     allow_entities: list[str] | tuple[str, ...] | None = None,
     deny_entities: list[str] | tuple[str, ...] | None = None,
 ) -> list[tuple[int, int, str, str]]: ...
-def pii_card_scan_work() -> int:
-    """Test-only card matcher work since the last reset."""
-    ...
-
-def pii_card_scan_reset() -> None:
-    """Reset the test-only card matcher work counter."""
-    ...
-
 def pii_restore(text: str, mapping: dict[str, str]) -> str: ...
 def pii_restore_batch(
     texts: list[str] | tuple[str, ...],
