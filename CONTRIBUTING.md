@@ -66,7 +66,7 @@ python3 scripts/check_agent_rules.py
 Mutation testing is optional. It is not a CI gate:
 
 ```bash
-cargo mutants --file src/pii_redactor.rs --file src/injection_detector.rs --file src/secrets.rs --timeout 30
+cargo mutants --file src/pii_redactor.rs --file src/injection_detector.rs --file src/secrets.rs --file src/output_validator.rs --file src/action_policy.rs --timeout 30
 ```
 
 `uv sync --locked --all-extras` builds the extension and installs the `api`

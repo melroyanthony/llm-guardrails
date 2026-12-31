@@ -116,13 +116,20 @@ def check_subject(subject: str) -> str | None:
 def check_pr_body(body: str) -> list[str]:
     """Return missing pull request headings and banned trailers."""
     errors: list[str] = []
+    lines = body.splitlines()
+    present = set(lines)
     for heading in PR_HEADINGS:
-        if heading not in body:
+        if heading not in present:
             errors.append(f"pull request body misses {heading}")
     lowered = body.lower()
     if "co-authored-by:" in lowered:
         errors.append("pull request body has a Co-authored-by trailer")
-    if "generated with" in lowered:
+    last = ""
+    for line in reversed(lines):
+        if line.strip():
+            last = line.strip()
+            break
+    if last.lower().startswith("generated with"):
         errors.append("pull request body has a Generated with trailer")
     return errors
 
@@ -493,9 +500,16 @@ def check_tracked(root: Path) -> list[str]:
     return errors
 
 
+def skip_pr_shape(author: str, head_ref: str) -> bool:
+    """Dependabot and release pull requests do not use the agent body shape."""
+    return author == "dependabot[bot]" or head_ref.startswith("release/v")
+
+
 def check_pr_event() -> list[str]:
     """On a pull request, the title and body must follow the repo shape."""
     if os.environ.get("GITHUB_EVENT_NAME") != "pull_request":
+        return []
+    if skip_pr_shape(os.environ.get("PR_AUTHOR", ""), os.environ.get("PR_HEAD_REF", "")):
         return []
     errors: list[str] = []
     title = os.environ.get("PR_TITLE", "")
@@ -544,6 +558,55 @@ def self_test() -> int:
     expect(check_pr_body("## What\n") != [], "missing headings")
     good_body = "\n".join(PR_HEADINGS)
     expect(check_pr_body(good_body) == [], "complete headings")
+    why_now_only = "\n".join(heading for heading in PR_HEADINGS if heading != "## Why")
+    why_errors = check_pr_body(why_now_only)
+    expect("pull request body misses ## Why" in why_errors, "why now is not why")
+    expect(
+        check_pr_body(good_body + "\nThis note says generated with care.\n") == [],
+        "generated with in prose",
+    )
+    expect(
+        check_pr_body(good_body + "\nGenerated with Cursor\n") != [],
+        "generated with trailer",
+    )
+    expect(skip_pr_shape("dependabot[bot]", "dependabot/uv/uv-1") is True, "dependabot skip")
+    expect(skip_pr_shape("melroyanthony", "release/v0.11.0") is True, "release skip")
+    expect(skip_pr_shape("melroyanthony", "cursor/example") is False, "normal pull request")
+    saved = {
+        key: os.environ.get(key)
+        for key in (
+            "GITHUB_EVENT_NAME",
+            "PR_TITLE",
+            "PR_BODY",
+            "PR_AUTHOR",
+            "PR_HEAD_REF",
+        )
+    }
+    try:
+        os.environ["GITHUB_EVENT_NAME"] = "pull_request"
+        os.environ["PR_TITLE"] = "⬆️ Bump the uv group with 4 updates"
+        os.environ["PR_BODY"] = "Bumps the uv group."
+        os.environ["PR_AUTHOR"] = "dependabot[bot]"
+        os.environ["PR_HEAD_REF"] = "dependabot/uv/uv-1"
+        expect(check_pr_event() == [], "dependabot title and body skipped")
+        os.environ["PR_TITLE"] = "🔖 chore(release): v0.11.0"
+        os.environ["PR_BODY"] = "Release v0.11.0."
+        os.environ["PR_AUTHOR"] = "melroyanthony"
+        os.environ["PR_HEAD_REF"] = "release/v0.11.0"
+        expect(check_pr_event() == [], "release title and body skipped")
+        os.environ["PR_TITLE"] = "✅ ci(lint): enforce agent rules as checks"
+        os.environ["PR_BODY"] = good_body
+        os.environ["PR_AUTHOR"] = "melroyanthony"
+        os.environ["PR_HEAD_REF"] = "cursor/enforce-agent-rules-06de"
+        expect(check_pr_event() == [], "normal pull request accepted")
+        os.environ["PR_BODY"] = "## What\n"
+        expect(check_pr_event() != [], "normal pull request still checked")
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
     expect(
         check_todo_text("# " + "TODO later\n", "demo.py") != [],
         "bare TODO",
