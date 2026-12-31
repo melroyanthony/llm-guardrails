@@ -101,6 +101,8 @@ Other emoji are fine where they describe the change better, keeping the same typ
 
 Scopes are warn-level in `.commitlintrc.json`. `feat` bumps minor. A `!` before the colon, or a footer line that starts with `BREAKING CHANGE: ` or `BREAKING-CHANGE: ` followed by text, bumps minor while the version is below 1.0, and major from 1.0.0 up. A mention in prose or backticks does not. The changelog section is still Breaking changes. Every other type above bumps patch, including `test`, `ci`, `docs`, and `chore`.
 
+A breaking change must use `!` before the colon in the squash title (`type!:` or `type(scope)!:`), or a footer line in the squash commit body that starts with `BREAKING CHANGE: ` or `BREAKING-CHANGE: ` and then text, so the release automation bumps the version without a manual edit.
+
 ## Commands
 
 ```bash
