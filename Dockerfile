@@ -1,7 +1,7 @@
 # ── Rust build stage ──────────────────────────────────────────────────
 # python:3.14-slim index digest. Dependabot's weekly docker group moves
 # this digest. The tag stays 3.14-slim; versions >= 3.15 are ignored.
-FROM python:3.14-slim@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76 AS builder
+FROM python:3.14-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0 AS builder
 
 # rustup-init 1.29.3. The compiler channel stays stable, matching
 # rust-toolchain.toml. These checksums change only when RUSTUP_VERSION is
@@ -45,7 +45,7 @@ COPY api/ api/
 RUN maturin build --release --out dist
 
 # ── Runtime stage ─────────────────────────────────────────────────────
-FROM python:3.14-slim@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76
+FROM python:3.14-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 /uv /usr/local/bin/uv
 
