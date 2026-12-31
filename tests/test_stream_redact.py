@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import random
+import time
 
 import pytest
 
@@ -297,11 +298,14 @@ def test_unclosed_private_key_hold_scales_linearly(scan_work: list[int]) -> None
     prefix = "-----BEGIN PRIVATE KEY-----\n"
     pipeline = GuardrailsPipeline(redact_output=True)
     scanned: dict[int, int] = {}
+    timings: dict[int, float] = {}
 
     def measure(size: int) -> None:
         body = "A" * size
         scan_work[0] = 0
+        started = time.perf_counter()
         events = list(pipeline.stream_output([prefix, *body]))
+        timings[size] = time.perf_counter() - started
         scanned[size] = scan_work[0]
         blob = "".join(event.chunk + event.text for event in events[:-1])
         assert "BEGIN PRIVATE KEY" not in blob
@@ -310,6 +314,7 @@ def test_unclosed_private_key_hold_scales_linearly(scan_work: list[int]) -> None
 
     for size in (4000, 8000, 16000, 32000):
         measure(size)
+    assert timings[32000] < 10.0
     assert scanned[4000] > 0
     assert scanned[8000] <= 2.2 * scanned[4000]
     assert scanned[16000] <= 2.2 * scanned[8000]
