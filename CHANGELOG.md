@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.11.3](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.11.3) (2027-01-01)
+
+### Chores
+
+* chore(deps): audit daily and drop uv/cargo Dependabot
+
 ## [0.11.2](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.11.2) (2027-01-01)
 
 ### Tests
