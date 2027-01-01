@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.11.3](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.11.3) (2027-01-01)
+
 ### Build
 
 * The minimum supported Rust version is 1.101.
