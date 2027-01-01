@@ -2215,6 +2215,226 @@ mod tests {
                 .collect::<Vec<_>>()
         );
     }
+
+    fn card_is_redacted(number: &str) -> bool {
+        let text = format!("Card {number}.");
+        let (redacted, mapping) = redact(&text);
+        !redacted.contains(number) && mapping.values().any(|value| value == number)
+    }
+
+    #[test]
+    fn luhn_accepts_valid_cards_and_rejects_one_digit_off() {
+        assert!(luhn_valid("4111111111111111"));
+        assert!(!luhn_valid("4111111111111112"));
+        assert!(luhn_valid("5555555555554444"));
+        assert!(!luhn_valid("5555555555554445"));
+        assert!(luhn_valid("378282246310005"));
+        assert!(!luhn_valid("378282246310006"));
+        assert!(luhn_valid("4222222222222"));
+        assert!(!luhn_valid("4222222222223"));
+        assert!(!luhn_valid("411111111111"));
+        assert!(!luhn_valid("41111111111111111111"));
+        assert!(luhn_valid("4111 1111 1111 1111"));
+    }
+
+    #[test]
+    fn issuer_accepts_known_card_prefixes_and_lengths() {
+        for digits in [
+            "4222222222222",
+            "30569309025904",
+            "36111111111111",
+            "38111111111119",
+            "39111111111118",
+            "30011111111119",
+            "378282246310005",
+            "341111111111111",
+            "4111111111111111",
+            "5555555555554444",
+            "2223000048400011",
+            "2221111111111112",
+            "2720111111111118",
+            "6011111111111117",
+            "5011111111111119",
+            "5611111111111113",
+            "5811111111111111",
+            "6211111111111115",
+            "6311111111111114",
+            "6511111111111112",
+            "6711111111111110",
+            "6441111111111117",
+            "6491111111111116",
+            "3530111333300000",
+            "3528111111111110",
+            "3589111111111116",
+            "4444444444444444442",
+            "6011111111111111110",
+            "6211111111111111116",
+            "6511111111111111119",
+        ] {
+            assert!(issuer_accepts(digits), "{digits}");
+            assert!(luhn_valid(digits), "{digits}");
+            assert!(card_is_redacted(digits), "{digits}");
+        }
+    }
+
+    #[test]
+    fn issuer_rejects_luhn_valid_numbers_with_unknown_prefixes() {
+        for digits in [
+            "1111111111111117",
+            "5555555555554",
+            "41111111111114",
+            "411111111111116",
+            "6411111111111113",
+            "2220111111111113",
+            "2721111111111117",
+            "3527111111111111",
+            "3590111111111113",
+            "44444444444444444",
+            "444444444444444446",
+        ] {
+            assert!(luhn_valid(digits), "{digits}");
+            assert!(!issuer_accepts(digits), "{digits}");
+            assert!(!card_is_redacted(digits), "{digits}");
+        }
+        assert!(!card_is_redacted("4111111111111112"));
+        assert!(card_is_redacted("4111111111111111"));
+    }
+
+    #[test]
+    fn iban_mod97_accepts_valid_irish_ibans_and_rejects_bad_checksums() {
+        let valid = irish_iban();
+        assert_eq!(valid, "IE29AIBK93115212345678");
+        assert!(iban_mod97_valid(&valid));
+        assert!(iban_mod97_valid(&valid.to_ascii_lowercase()));
+        assert!(iban_mod97_valid("IE29 AIBK 9311 5212 3456 78"));
+        assert!(!iban_mod97_valid("IE00AIBK93115212345678"));
+        assert!(!iban_mod97_valid("IE29AIBK93115212345679"));
+        assert!(!iban_mod97_valid("IE29AIBK9311521234567"));
+        assert!(!iban_mod97_valid("GB29AIBK93115212345678"));
+        assert!(!iban_mod97_valid("GB56AIBK93115212345678"));
+        assert!(iban_mod97_valid("IE7C100B0C1D5706331AAS"));
+        assert!(!iban_mod97_valid("IE29AIBK9311521234567A"));
+        let (kept, kept_map) = redact("Account IE00AIBK93115212345678.");
+        assert_eq!(kept, "Account IE00AIBK93115212345678.");
+        assert!(kept_map.is_empty());
+        let (redacted, mapping) = redact(&format!("Account {valid}."));
+        assert!(!redacted.contains(&valid));
+        assert_eq!(mapping["<<IBAN_1>>"], valid);
+    }
+
+    #[test]
+    fn ssn_valid_rejects_reserved_ranges_and_accepts_ordinary_values() {
+        assert!(ssn_valid("123-45-6789"));
+        assert!(ssn_valid("123456789"));
+        assert!(!ssn_valid("000-12-3456"));
+        assert!(!ssn_valid("666-12-3456"));
+        assert!(!ssn_valid("900-12-3456"));
+        assert!(!ssn_valid("999-12-3456"));
+        assert!(!ssn_valid("123-00-6789"));
+        assert!(!ssn_valid("123-45-0000"));
+        assert!(!ssn_valid("12345678901"));
+        assert!(!ssn_valid("123-45-6789-0"));
+        let (redacted, mapping) = redact("SSN: 123-45-6789.");
+        assert!(!redacted.contains("123-45-6789"));
+        assert!(mapping.values().any(|value| value == "123-45-6789"));
+    }
+
+    #[test]
+    fn ssn_accepted_requires_context_for_dashless_values() {
+        assert!(ssn_accepted("123-45-6789", "123-45-6789", 0, 11));
+        assert!(!ssn_accepted("000-12-3456", "SSN 000-12-3456", 4, 15));
+        assert!(!ssn_accepted(
+            "123456789",
+            "Order 123456789 shipped.",
+            6,
+            15
+        ));
+        assert!(ssn_accepted("123456789", "SSN 123456789 on file.", 4, 13));
+        assert!(!ssn_accepted("000123456", "SSN 000123456 on file.", 4, 13));
+        let (bare, bare_map) = redact("Order 123456789 shipped.");
+        assert_eq!(bare, "Order 123456789 shipped.");
+        assert!(bare_map.is_empty());
+        let (kept, kept_map) = redact("SSN 000123456 on file.");
+        assert_eq!(kept, "SSN 000123456 on file.");
+        assert!(kept_map.is_empty());
+    }
+
+    #[test]
+    fn ip_accepted_keeps_ipv4_and_checks_ipv6_parse_and_bounds() {
+        assert!(ip_accepted("192.0.2.1", "Host 192.0.2.1 is up.", 5, 14));
+        assert!(ip_accepted("0.0.0.0", "Bind 0.0.0.0 now.", 5, 12));
+        assert!(ip_accepted(
+            "255.255.255.255",
+            "Mask 255.255.255.255.",
+            5,
+            20
+        ));
+        assert!(ip_accepted("2001:db8::1", "Host 2001:db8::1 is up.", 5, 16));
+        assert!(ip_accepted("::1", "Host ::1 is up.", 5, 8));
+        assert!(!ip_accepted("::1", "x::1", 1, 4));
+        assert!(!ip_accepted("::1", "::1x", 0, 3));
+        assert!(!ip_accepted("12345::1", "Host 12345::1 is up.", 5, 13));
+        assert!(!ip_accepted("::::", "Token :::: stays.", 6, 10));
+        let (redacted, mapping) = redact("Host 192.0.2.1 and 2001:db8::1.");
+        assert!(!redacted.contains("192.0.2.1"));
+        assert!(!redacted.contains("2001:db8::1"));
+        assert_eq!(mapping.len(), 2);
+        let (kept, kept_map) = redact("Token foo::1bar stays.");
+        assert_eq!(kept, "Token foo::1bar stays.");
+        assert!(kept_map.is_empty());
+        let (clock, clock_map) = redact("Meet at 12:34:56.");
+        assert_eq!(clock, "Meet at 12:34:56.");
+        assert!(clock_map.is_empty());
+    }
+
+    #[test]
+    fn ipv6_bounded_rejects_adjacent_word_characters_and_colons() {
+        assert!(ipv6_bounded("::1", 0, 3));
+        assert!(ipv6_bounded("Host ::1 is up.", 5, 8));
+        assert!(ipv6_bounded("(::1)", 1, 4));
+        assert!(!ipv6_bounded("x::1", 1, 4));
+        assert!(!ipv6_bounded("::1x", 0, 3));
+        assert!(!ipv6_bounded("::1:", 0, 3));
+        assert!(!ipv6_bounded("a2001:db8::1", 1, 12));
+        assert!(!ipv6_bounded("2001:db8::1b", 0, 11));
+    }
+
+    #[test]
+    fn match_accepted_pins_card_ip_and_iban_arms() {
+        assert!(match_accepted(
+            "CREDIT_CARD",
+            "4111111111111111",
+            "4111111111111111",
+            0,
+            16
+        ));
+        assert!(!match_accepted(
+            "CREDIT_CARD",
+            "4111111111111112",
+            "4111111111111112",
+            0,
+            16
+        ));
+        assert!(match_accepted(
+            "IP_ADDRESS",
+            "192.0.2.1",
+            "Host 192.0.2.1",
+            5,
+            14
+        ));
+        assert!(match_accepted("IP_ADDRESS", "::1", "Host ::1", 5, 8));
+        assert!(!match_accepted("IP_ADDRESS", "::1", "x::1", 1, 4));
+        let iban = irish_iban();
+        assert!(match_accepted("IBAN", &iban, &iban, 0, iban.len()));
+        assert!(!match_accepted(
+            "IBAN",
+            "IE00AIBK93115212345678",
+            "IE00AIBK93115212345678",
+            0,
+            22
+        ));
+        assert!(match_accepted("EMAIL", "a@b.co", "a@b.co", 0, 6));
+    }
 }
 
 #[cfg(test)]
