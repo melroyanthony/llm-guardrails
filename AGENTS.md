@@ -61,7 +61,7 @@ When an intent matches a skill under `.claude/skills/`, read that skill before a
 3. Squash-merge with the title `<emoji> type(scope): subject (#N)`, delete the branch, and let the release workflow cut the version. Merge only when the human asks.
 4. Escalate to Engineering Lead after 3 review rounds without confirmation, or on a disagreement. Only owner-only items go to the owner.
 
-**Dependencies.** Keep libraries and the Rust toolchain at the latest stable for the current month. Use one PR per ecosystem. Dependabot runs weekly and grouped. Python is pinned to 3.14 until EL/Melroy revisit at 3.15.1+; deps sweeps must not bump `requires-python`, `.python-version`, `python-version` for `astral-sh/setup-uv`, or Ruff `target-version` past 3.14. CI also runs 3.11. `scripts/check_agent_rules.py` pins those interpreter values.
+**Dependencies.** Keep the Rust toolchain at the latest stable for the current month. Python and Rust dependencies only move in a targeted `uv lock --upgrade-package <pkg>==<fixed>` or `cargo update -p <crate> --precise <fixed>` PR that cites the advisory ID. Use one PR per ecosystem. Dependabot runs weekly and grouped. For `uv` and `cargo`, `open-pull-requests-limit: 0` stops version updates; security updates still open pull requests. Python is pinned to 3.14 until EL/Melroy revisit at 3.15.1+; deps sweeps must not bump `requires-python`, `.python-version`, `python-version` for `astral-sh/setup-uv`, or Ruff `target-version` past 3.14. CI also runs 3.11. `scripts/check_agent_rules.py` pins those interpreter values.
 
 ## Review
 
