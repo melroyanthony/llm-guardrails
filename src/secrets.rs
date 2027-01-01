@@ -491,4 +491,99 @@ mod tests {
             Some("k7Qm2pLx9vNw4sTb8cHd")
         );
     }
+
+    #[test]
+    fn looks_like_uuid_requires_canonical_hex_groups() {
+        assert!(looks_like_uuid("550e8400-e29b-41d4-a716-446655440000"));
+        assert!(looks_like_uuid("550E8400-E29B-41D4-A716-446655440000"));
+        assert!(!looks_like_uuid("550e8400-e29b-41d4-a716-44665544000"));
+        assert!(!looks_like_uuid("550e8400e29b41d4a716446655440000"));
+        assert!(!looks_like_uuid("550e8400-e29b-41d4-a716-44665544000g"));
+        assert!(!looks_like_uuid("550e8400+e29b-41d4-a716-446655440000"));
+        assert!(!looks_like_uuid("k7Qm2pLx9vNw4sTb8cHdXXXXYYYYZZZZ1234"));
+        let uuid = "550e8400-e29b-41d4-a716-446655440000";
+        assert!(labels(uuid).is_empty());
+        assert!(labels(&format!("api_key = \"{uuid}\"")).is_empty());
+        let lookalike = "k7Qm2pLx9vNw4sTb8cHdXXXXYYYYZZZZ1234";
+        assert_eq!(lookalike.len(), 36);
+        assert_eq!(
+            labels(&format!("api_key = \"{lookalike}\"")),
+            vec!["SECRET"]
+        );
+    }
+
+    #[test]
+    fn looks_like_digest_matches_sha1_and_sha256_hex_only() {
+        let sha1 = "356a192b7913b04c54574d18c28d46e6395428ab";
+        let sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        assert_eq!(sha1.len(), 40);
+        assert_eq!(sha256.len(), 64);
+        assert!(looks_like_digest(sha1));
+        assert!(looks_like_digest(sha256));
+        assert!(!looks_like_digest(&sha1[..39]));
+        assert!(!looks_like_digest(&format!("{sha1}a")));
+        assert!(!looks_like_digest(
+            "g56a192b7913b04c54574d18c28d46e6395428ab"
+        ));
+        assert!(!looks_like_digest(
+            "k7Qm2pLx9vNw4sTb8cHdXXXXYYYYZZZZ12345678"
+        ));
+        assert!(labels(sha1).is_empty());
+        assert!(labels(&format!("api_key = \"{sha1}\"")).is_empty());
+        assert!(labels(&format!("api_key = \"{sha256}\"")).is_empty());
+        let forty = "k7Qm2pLx9vNw4sTb8cHdXXXXYYYYZZZZ12345678";
+        assert_eq!(forty.len(), 40);
+        assert_eq!(labels(&format!("api_key = \"{forty}\"")), vec!["SECRET"]);
+        let aws = format!("{}{}", "aws_secret_access_key=", sha1);
+        assert_eq!(labels(&aws), vec!["AWS_SECRET"]);
+    }
+
+    #[test]
+    fn alphabet_continues_covers_google_gitlab_npm_and_aws_arms() {
+        assert!(alphabet_continues("AIzax-", 5, "GOOGLE_KEY"));
+        assert!(alphabet_continues("AIzax_", 5, "GOOGLE_KEY"));
+        assert!(alphabet_continues("AIzaxZ", 5, "GOOGLE_KEY"));
+        assert!(!alphabet_continues("AIzax ", 5, "GOOGLE_KEY"));
+        assert!(!alphabet_continues("AIzax", 5, "GOOGLE_KEY"));
+        assert!(alphabet_continues("glpat-x-", 7, "GITLAB_TOKEN"));
+        assert!(alphabet_continues("npm_xZ", 5, "NPM_TOKEN"));
+        assert!(!alphabet_continues("npm_x-", 5, "NPM_TOKEN"));
+        assert!(!alphabet_continues("npm_x_", 5, "NPM_TOKEN"));
+        assert!(alphabet_continues("secret/", 6, "AWS_SECRET"));
+        assert!(alphabet_continues("secret+", 6, "AWS_SECRET"));
+        assert!(alphabet_continues("secret=", 6, "AWS_SECRET"));
+        assert!(alphabet_continues("secretZ", 6, "AWS_SECRET"));
+        assert!(!alphabet_continues("secret-", 6, "AWS_SECRET"));
+        assert!(!alphabet_continues("secret/", 6, "OPENAI_KEY"));
+        let google = format!("{}{}{}", "AIza", "A".repeat(35), "-tail");
+        assert!(labels(&google).is_empty());
+        let google_ok = format!("{}{}", "AIza", "A".repeat(35));
+        assert_eq!(labels(&google_ok), vec!["GOOGLE_KEY"]);
+        let npm = format!("{}{}{}", "npm_", "d".repeat(36), "e");
+        assert!(labels(&npm).is_empty());
+        let aws = format!("{}{}{}", "aws_secret_access_key=", "A".repeat(40), "/");
+        assert!(labels(&aws).is_empty());
+    }
+
+    #[test]
+    fn overlaps_detects_shared_spans_and_allows_adjacent_spans() {
+        let spans = [(0, 5, "SECRET", "aaaaa".to_string())];
+        assert!(overlaps(0, 5, &spans));
+        assert!(overlaps(4, 8, &spans));
+        assert!(overlaps(2, 4, &spans));
+        assert!(!overlaps(5, 10, &spans));
+        assert!(!overlaps(6, 10, &spans));
+        assert!(!overlaps(0, 5, &[]));
+        let later = [(10, 15, "SECRET", "bbbbb".to_string())];
+        assert!(!overlaps(0, 5, &later));
+        assert!(!overlaps(5, 10, &later));
+        let google = format!("{}{}", "AIza", "A".repeat(35));
+        let aws = format!("{}{}", "AKIA", "IOSFODNN7EXAMPLE");
+        let text = format!("{google} {aws}");
+        let found = scan_secrets(&text);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].2, "GOOGLE_KEY");
+        assert_eq!(found[1].2, "AWS_KEY");
+        assert!(found[0].1 <= found[1].0);
+    }
 }

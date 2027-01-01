@@ -81,6 +81,7 @@ extend-exclude = [
 
 [tool.ruff.lint.per-file-ignores]
 "scripts/test_guardrails.py" = ["S603", "S607"]
+"scripts/check_agent_rules.py" = ["S603", "S607"]
 # D covers the library and the demo. Tests, scripts, and doc snippets stay out.
 "tests/**" = ["D"]
 "scripts/**" = ["D"]
@@ -105,6 +106,7 @@ testpaths = ["tests"]
 [tool.mypy]
 python_version = "3.11"
 packages = ["llm_guardrails"]
+strict = true
 show_error_codes = true
 warn_unused_ignores = true
 warn_redundant_casts = true
