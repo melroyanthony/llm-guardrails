@@ -33,3 +33,7 @@ dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
 
+[profile.release]
+# Stable since Rust 1.101. Valid values are "none", "object", and "all".
+trim-paths = "object"
+
