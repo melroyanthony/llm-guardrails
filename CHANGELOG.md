@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.11.2](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.11.2) (2027-01-01)
+
+### Tests
+
+* test(detect): pin validators against mutants
+
 ## [0.11.1](https://github.com/melroyanthony/llm-guardrails/releases/tag/v0.11.1) (2026-12-31)
 
 ### Documentation
