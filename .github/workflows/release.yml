@@ -318,8 +318,30 @@ jobs:
           version: "0.13.7"
           python-version: "3.11"
 
+      # The hosted runner ships an older Cargo than rust-version. maturin
+      # sdist calls cargo metadata, so this job must install the same
+      # channel as CI. The wheel jobs get that channel from maturin-action.
+      - name: Read Rust channel
+        id: rust-channel
+        run: |
+          channel="$(sed -n 's/^channel = "\([^"]*\)"$/\1/p' rust-toolchain.toml)"
+          if [[ ! "$channel" =~ ^[0-9A-Za-z._+-]+$ ]]; then
+            echo "rust-toolchain.toml channel is missing or invalid: ${channel:-<empty>}" >&2
+            exit 1
+          fi
+          echo "channel=${channel}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ steps.rust-channel.outputs.channel }}
+
       - name: Build the sdist
-        run: uvx --from maturin==1.16.0 maturin sdist --out dist
+        run: |
+          set -euo pipefail
+          rustc --version
+          cargo --version
+          uvx --from maturin==1.16.0 maturin sdist --out dist
 
       - name: Upload the sdist
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

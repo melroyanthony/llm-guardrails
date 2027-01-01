@@ -114,9 +114,13 @@ abi3-py311 wheel for each of:
 - macOS x86_64 (`macos-15-intel`)
 - Windows x86_64 (`windows-latest`)
 
-It also builds an sdist. The `pypi` job only downloads those artifacts and
-uploads them with PyPI trusted publishing. Its permissions are `id-token: write`
-and `actions: read` (so it can download this run's artifacts). PEP 740
+It also builds an sdist. That job installs the channel in `rust-toolchain.toml`
+before `maturin sdist`. The hosted runner Cargo is older than `rust-version`,
+and `trim-paths` needs the newer Cargo. CI repeats that sdist build on each
+pull request, then builds a wheel from the sdist. The `pypi` job only
+downloads those artifacts and uploads them with PyPI trusted publishing.
+Its permissions are `id-token: write` and `actions: read` (so it can
+download this run's artifacts). PEP 740
 attestations are signed with that OIDC token. The job does not have
 `attestations: write` or `contents: write`. There is no PyPI API token.
 

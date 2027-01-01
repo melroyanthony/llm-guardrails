@@ -148,6 +148,15 @@ def test_release_publishes_inside_release_yml():
     assert "manylinux_2_17_x86_64" in ci
     assert 'python" -P' in ci
     assert "3.14" in ci
+    sdist_job = jobs.split("\n  sdist:", 1)[1].split("\n  pypi:", 1)[0]
+    assert "dtolnay/rust-toolchain@" in sdist_job
+    assert "rust-toolchain.toml" in sdist_job
+    assert "maturin sdist" in sdist_job
+    ci_sdist = ci.split("\n  sdist:", 1)[1].split("\n  docker:", 1)[0]
+    assert "dtolnay/rust-toolchain@" in ci_sdist
+    assert "maturin sdist" in ci_sdist
+    assert "Build a wheel from the sdist" in ci_sdist
+    assert "maturin build --release --out /tmp/from-sdist-wheel" in ci_sdist
 
 
 def test_ci_builds_dockerfile_and_smokes_health():

@@ -198,6 +198,79 @@ jobs:
             "/tmp/smoke-$py/bin/python" -P -c "import llm_guardrails; from importlib.metadata import version; from llm_guardrails._core import pii_redact; text, mapping = pii_redact('Mail a@b.co'); assert 'site-packages' in llm_guardrails.__file__; assert 'a@b.co' not in text and mapping; assert version('ferroguard'); print(version('ferroguard'), llm_guardrails.__file__, text)"
           done
 
+  # The release sdist job used the runner Cargo and failed on trim-paths.
+  # This job installs the pinned channel, builds the sdist, then builds a
+  # wheel from that sdist so a missing toolchain step fails the pull request.
+  sdist:
+    name: sdist
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv and Python 3.11
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.7"
+          python-version: "3.11"
+
+      - name: Read Rust channel
+        id: rust-channel
+        run: |
+          channel="$(sed -n 's/^channel = "\([^"]*\)"$/\1/p' rust-toolchain.toml)"
+          if [[ ! "$channel" =~ ^[0-9A-Za-z._+-]+$ ]]; then
+            echo "rust-toolchain.toml channel is missing or invalid: ${channel:-<empty>}" >&2
+            exit 1
+          fi
+          echo "channel=${channel}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ steps.rust-channel.outputs.channel }}
+
+      - name: Build the sdist
+        run: |
+          set -euo pipefail
+          rustc --version
+          cargo --version
+          uvx --from maturin==1.16.0 maturin sdist --out sdist-out
+
+      - name: Build a wheel from the sdist
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          sdists=(sdist-out/ferroguard-*.tar.gz)
+          if [ "${#sdists[@]}" -ne 1 ]; then
+            echo "expected one sdist" >&2
+            ls -la sdist-out >&2 || true
+            exit 1
+          fi
+          mkdir -p /tmp/from-sdist /tmp/from-sdist-wheel
+          tar -xzf "${sdists[0]}" -C /tmp/from-sdist
+          src=(/tmp/from-sdist/ferroguard-*)
+          if [ "${#src[@]}" -ne 1 ] || [ ! -d "${src[0]}" ]; then
+            echo "expected one extracted sdist directory" >&2
+            ls -la /tmp/from-sdist >&2 || true
+            exit 1
+          fi
+          (
+            cd "${src[0]}"
+            uvx --from maturin==1.16.0 maturin build --release --out /tmp/from-sdist-wheel --interpreter python3.11
+          )
+          wheels=(/tmp/from-sdist-wheel/ferroguard-*.whl)
+          if [ "${#wheels[@]}" -ne 1 ]; then
+            echo "expected one wheel built from the sdist" >&2
+            ls -la /tmp/from-sdist-wheel >&2 || true
+            exit 1
+          fi
+          uv venv --python 3.11 /tmp/smoke-sdist
+          uv pip install --python /tmp/smoke-sdist/bin/python "${wheels[0]}"
+          /tmp/smoke-sdist/bin/python -P -c "import llm_guardrails; from importlib.metadata import version; from llm_guardrails._core import pii_redact; text, mapping = pii_redact('Mail a@b.co'); assert 'site-packages' in llm_guardrails.__file__; assert 'a@b.co' not in text and mapping; assert version('ferroguard'); print(version('ferroguard'), llm_guardrails.__file__, text)"
+
   docker:
     name: Docker /health
     runs-on: ubuntu-latest

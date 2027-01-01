@@ -62,6 +62,8 @@ CI_NEEDLES = (
     "python3 scripts/release_sbom.py --self-test",
     "python3 scripts/test_guardrails.py",
     "python3 scripts/check_agent_rules.py",
+    "maturin sdist",
+    "Build a wheel from the sdist",
 )
 
 PR_HEADINGS = ("## What", "## Why", "## Why now", "## State changes", "## Testing")
@@ -418,6 +420,17 @@ def check_ci_wiring(root: Path) -> list[str]:
     header = release.split("jobs:", 1)[0]
     if "tags:" in header:
         fail(errors, "release.yml must not start from a tag push")
+    sdist_parts = release.split("\n  sdist:", 1)
+    if len(sdist_parts) != 2:
+        fail(errors, "release.yml is missing the sdist job")
+    else:
+        sdist = sdist_parts[1].split("\n  pypi:", 1)[0]
+        if "dtolnay/rust-toolchain@" not in sdist:
+            fail(errors, "release sdist job must install the pinned Rust toolchain")
+        if "rust-toolchain.toml" not in sdist:
+            fail(errors, "release sdist job must read rust-toolchain.toml")
+        if "maturin sdist" not in sdist:
+            fail(errors, "release sdist job must run maturin sdist")
     return errors
 
 
