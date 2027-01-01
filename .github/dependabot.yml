@@ -1,43 +1,8 @@
 # Weekly grouped updates, one pull request per ecosystem.
 # npm is omitted: this repository has no Node app. Docker tracks the
-# Dockerfile. uv tracks pyproject.toml and uv.lock.
+# Dockerfile. Python and Rust libraries are not Dependabot ecosystems here.
 version: 2
 updates:
-  - package-ecosystem: cargo
-    directory: /
-    schedule:
-      interval: weekly
-    # Version updates off. Security updates still open pull requests.
-    open-pull-requests-limit: 0
-    commit-message:
-      prefix: "⬆️"
-    labels:
-      - upgrade
-    groups:
-      cargo:
-        patterns:
-          - "*"
-
-  - package-ecosystem: uv
-    directory: /
-    schedule:
-      interval: weekly
-    # Version updates off. Security updates still open pull requests.
-    open-pull-requests-limit: 0
-    commit-message:
-      prefix: "⬆️"
-    labels:
-      - upgrade
-    groups:
-      uv:
-        patterns:
-          - "*"
-    ignore:
-      # Remove when Python 3.11 support ends. numpy 2.5 needs Python 3.12+,
-      # and requires-python is >=3.11.
-      - dependency-name: "numpy"
-        versions: [">=2.5"]
-
   - package-ecosystem: docker
     directory: /
     schedule:
